@@ -1,0 +1,102 @@
+# 1Password Icon Refresh
+
+Finds good icons for your 1Password logins and shows them on a page on your own computer, so you can replace missing or outdated ones. Works for public websites and for local devices and apps.
+
+Independent project, not affiliated with or endorsed by 1Password.
+
+> **You set the icons by hand.** The 1Password CLI and SDKs have no way to change an item's icon (checked December 2026, CLI reference and Python SDK 0.5.0). Bulk editing is an [open feature request](https://www.1password.community/1password-at-work-58/feature-request-bulk-edit-of-item-icons-22442).
+
+## Setup (Linux)
+
+You need Python 3.10 or later with Pillow, `rsvg-convert`, the 1Password desktop app and its CLI.
+
+1. Install the packages. On Arch or CachyOS (the CLI is in the AUR):
+
+   ```bash
+   sudo pacman -S --needed python-pillow librsvg
+   paru -S 1password-cli
+   ```
+
+   For other systems, see [Get started with 1Password CLI](https://www.1password.dev/cli/get-started).
+2. In the 1Password app, open **Settings > Security** and turn on **Unlock using system authentication**. This needs PolKit and a running PolKit agent, which shows the prompt.
+3. Open **Settings > Developer** and turn on **Integrate with 1Password CLI**.
+4. Check the connection. 1Password asks you to approve it, then your vaults are listed:
+
+   ```bash
+   op vault list
+   ```
+
+With more than one account, set `OP_ACCOUNT` to the sign-in address of the one to use.
+
+## Use
+
+```bash
+python3 op_icons.py export
+python3 op_icons.py find
+```
+
+`export` takes `--vault NAME` to limit it to one vault.
+
+Then open `output/review.html`. For each login:
+
+1. Pick one of up to three icons and select **Download**.
+2. Select **Copy title** and search for it in 1Password.
+3. Edit the login, select its icon and choose the downloaded file.
+4. Tick **Done**. The ticks are kept in that browser.
+
+`output/icons.json` holds the same list as data: ID, title, vault, site, and the file, source and size of each icon.
+
+| Result | Meaning |
+|---|---|
+| Good | 128 px or more |
+| Please check | 64 to 127 px, taken from a parent domain, after a redirect, or hard to see in dark or light mode |
+| Low resolution | Under 64 px |
+| No icon | None found. The page says why. |
+
+This rates the size, not whether it is the right logo.
+
+## How icons are found
+
+1. **Named by the page:** icon links, Apple touch icons and the web app manifest.
+2. **Standard locations:** `/apple-touch-icon.png`, `/favicon.svg` and `/favicon.ico`.
+3. **Web root:** if nothing of 128 px or more turned up, about 20 other common names, such as `/manifest.json`, `/logo.svg`, `/logo192.png` and `/android-chrome-512x512.png`.
+4. **Parent domain:** for public sites with nothing usable, `example.com` for `login.example.com`.
+
+Every file must be a real, roughly square image that is not one flat colour. Many apps answer every address with their web page, so "200 OK" proves nothing. SVGs are converted to PNG, and larger icons are reduced to 256 px.
+
+### Local devices and apps
+
+- Run it on a computer that can reach them, with the device switched on.
+- Self-signed certificates are accepted for private addresses.
+- Icons are also read from login pages that answer with an error such as 401.
+- If the saved address has a folder, such as `http://192.168.1.2/admin`, that folder is searched before the web root. So several apps on one host can have their own icons.
+- The tool never signs in. If a device serves icons only after login, save one from your browser instead.
+
+## Privacy
+
+- `op item list` can include user names. Only the ID, title, vault name and site address are saved. The rest is dropped in memory, and passwords are never requested.
+- Of the address, only the scheme, host and port are kept. For private addresses a short folder is kept too, unless it looks like an ID.
+- Sites are contacted directly and see your IP address. No icon service is used, and the review page loads nothing from the internet.
+- A public site cannot send the tool to a private address. The check runs before each request, so it does not stop DNS rebinding.
+- `logins.json` and `output/` show where you have accounts. Only your user can read them, and Git ignores them. Delete them when you are done:
+
+  ```bash
+  rm -r logins.json output
+  ```
+
+## Limits
+
+- The CLI does not say which icon 1Password shows now, so every login is listed.
+- Sites that block scripts may give a small icon or none.
+
+## Tests
+
+```bash
+python3 -m unittest
+```
+
+They use a local test server and need no internet or 1Password.
+
+## Licence
+
+[MIT](LICENSE)

@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<meta name="referrer" content="no-referrer"><meta name="viewport" content="width=device-width">
+<title>Login icon review</title>
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#f6f7f9,#15171b);--card:light-dark(#fff,#1f2228);--line:light-dark(#d9dde3,#343943);--dim:light-dark(#59616e,#a3abb8);--acc:light-dark(#1459c7,#7fb0ff)}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);font:15px/1.45 system-ui,sans-serif}
+header{position:sticky;top:0;background:var(--card);border-bottom:1px solid var(--line);padding:12px 20px;z-index:1}
+h1{font-size:18px;margin:0 0 8px}.bar{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+input[type=search]{flex:1 1 200px;max-width:340px}input[type=search],select,button,.btn{font:inherit;padding:6px 10px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:inherit}
+button,.btn{cursor:pointer;text-decoration:none;display:inline-block}button:hover,.btn:hover{border-color:var(--acc)}
+main{max-width:1000px;margin:auto;padding:16px 20px}
+.row{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:16px;align-items:center;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:12px 16px;margin-bottom:8px}
+.row.done{opacity:.55}.t{font-weight:600;overflow-wrap:anywhere}.d{color:var(--dim);font-size:13px;overflow-wrap:anywhere}
+.icons{display:flex;gap:8px;min-width:208px}.icons button{padding:4px;width:64px;height:64px;background:light-dark(#fff,#2b2f37)}
+.icons img{width:100%;height:100%;object-fit:contain}.icons [aria-pressed=true]{outline:2px solid var(--acc)}
+.act{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:flex-end}
+:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+@media(max-width:720px){.row{grid-template-columns:1fr}.act{justify-content:flex-start}}
+</style></head><body>
+<header><h1>Login icon review</h1><div class="bar">
+<input type="search" id="q" placeholder="Search title or site" aria-label="Search">
+<select id="f" aria-label="Quality"><option value="">All results</option><option value="good">Good</option><option value="check">Please check</option><option value="poor">Low resolution</option><option value="none">No icon</option></select>
+<label><input type="checkbox" id="h" checked> Hide done</label><span id="n" class="d" role="status"></span></div></header>
+<main id="list"></main>
+<script type="application/json" id="data">__DATA__</script>
+<script>
+const {logins,sites}=JSON.parse(document.getElementById('data').textContent),$=id=>document.getElementById(id);
+const KEY='op-icons-done';let done;try{done=new Set(JSON.parse(localStorage.getItem(KEY)||'[]'))}catch{done=new Set()}
+const label={good:'Good',check:'Please check',poor:'Low resolution',none:'No icon'};
+const el=(t,p={},...c)=>{const e=Object.assign(document.createElement(t),p);e.append(...c);return e};
+const none={quality:'none',note:'no website saved in this login',icons:[],data:[]};
+function row(l){
+  const s=sites[l.site]||none,host=l.site?l.site.split('://')[1]:'';let pick=0;
+  const info=el('div',{className:'d'}),dl=el('a',{className:'btn',textContent:'Download'}),icons=el('div',{className:'icons'});
+  const show=()=>{const i=s.icons[pick];
+    info.textContent=[label[s.quality],i&&(i.size==='vector'?'vector':i.size+' px')+', '+i.found_as,s.note].filter(Boolean).join(' · ');
+    if(i){dl.href='data:image/png;base64,'+s.data[pick];dl.download=i.file.split('/').pop()}
+    [...icons.children].forEach((b,n)=>b.setAttribute('aria-pressed',n===pick))};
+  s.data.forEach((d,n)=>{const b=el('button',{title:s.icons[n].source,onclick(){pick=n;show()}},el('img',{src:'data:image/png;base64,'+d,alt:'Icon option '+(n+1),loading:'lazy'}));icons.append(b)});
+  const act=el('div',{className:'act'});
+  if(s.icons.length)act.append(dl);
+  const copy=el('button',{textContent:'Copy title',async onclick(){try{await navigator.clipboard.writeText(l.title);copy.textContent='Copied'}catch{copy.textContent='Copy failed'}setTimeout(()=>copy.textContent='Copy title',1200)}});
+  const r=el('div',{className:'row'+(done.has(l.id)?' done':'')});
+  const box=el('input',{type:'checkbox',checked:done.has(l.id),onchange(){box.checked?done.add(l.id):done.delete(l.id);try{localStorage.setItem(KEY,JSON.stringify([...done]))}catch{}draw()}});
+  act.append(copy,el('label',{},box,' Done'));
+  r.append(icons,el('div',{},el('div',{className:'t',textContent:l.title||'(no title)'}),el('div',{className:'d',textContent:[host,l.vault].filter(Boolean).join(' · ')}),info),act);
+  show();return r}
+function draw(){const q=$('q').value.toLowerCase(),f=$('f').value;
+  const v=logins.filter(l=>(!q||(l.title+' '+(l.site||'')).toLowerCase().includes(q))&&(!f||(sites[l.site]||none).quality===f)&&!($('h').checked&&done.has(l.id)));
+  $('list').replaceChildren(...v.map(row));$('n').textContent=`${v.length} shown, ${logins.filter(l=>done.has(l.id)).length} of ${logins.length} done`}
+logins.sort((a,b)=>a.title.localeCompare(b.title));$('q').oninput=$('f').onchange=$('h').onchange=draw;draw();
+</script></body></html>

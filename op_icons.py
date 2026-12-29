@@ -1,0 +1,472 @@
+#!/usr/bin/env python3
+"""Find good icons for 1Password logins, locally.
+
+  op_icons.py export            1Password CLI -> logins.json (id, title, vault, site only)
+  op_icons.py find              logins.json   -> output/icons.json, output/icons/, output/review.html
+
+Each site is contacted directly; no third-party icon service is used.
+"""
+import argparse, base64, concurrent.futures as cf, hashlib, io, ipaddress, json, os
+import re, socket, ssl, subprocess, sys, tempfile, time, urllib.error, urllib.parse, urllib.request
+import warnings, zlib
+from html.parser import HTMLParser
+from pathlib import Path
+
+from PIL import Image
+
+HERE = Path(__file__).resolve().parent
+UA = "Mozilla/5.0"
+TIMEOUT, SITE_BUDGET = 8, 30          # seconds per request / per site
+MAX_HTML, MAX_ICON = 1_500_000, 4_000_000
+MAX_CANDIDATES, KEEP, SIZE = 12, 3, 256
+Image.MAX_IMAGE_PIXELS = 20_000_000
+WEB_ROOT = ("favicon.svg", "icon.svg", "logo.svg", "android-chrome-512x512.png", "icon-512x512.png",
+            "icons/icon-512x512.png", "logo512.png", "android-chrome-192x192.png", "icons/icon-192x192.png",
+            "logo192.png", "mstile-150x150.png", "apple-touch-icon.png", "apple-touch-icon-precomposed.png",
+            "icon.png", "logo.png", "favicon.png", "favicon-32x32.png", "favicon.ico")
+warnings.simplefilter("error", Image.DecompressionBombWarning)
+FORMATS = ("PNG", "ICO", "JPEG", "WEBP", "GIF", "BMP")
+# Suffixes under which each name belongs to somebody else: never use the parent's icon.
+SHARED = {"github.io", "gitlab.io", "pages.dev", "workers.dev", "herokuapp.com", "netlify.app",
+          "vercel.app", "blogspot.com", "wordpress.com", "web.app", "firebaseapp.com", "myshopify.com",
+          "azurewebsites.net", "cloudfront.net", "amazonaws.com", "duckdns.org", "synology.me"}
+SECOND = {"co", "com", "org", "net", "gov", "ac", "edu", "or", "ne", "go", "gv", "gob", "web", "nom"}
+
+
+def private_write(path, data):
+    """Write atomically, readable by the owner only."""
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    fd, tmp = tempfile.mkstemp(dir=path.parent)     # mkstemp creates the file as 0600
+    with os.fdopen(fd, "wb") as f:
+        f.write(data if isinstance(data, bytes) else data.encode())
+    os.replace(tmp, path)
+
+
+# ---------- export ----------
+def origin(url):
+    """Keep scheme, host and port. Paths and queries can hold tokens or user names."""
+    url = (url or "").strip()
+    if not url:
+        return None
+    if "://" not in url:
+        url = "https://" + url
+    try:
+        u = urllib.parse.urlsplit(url)
+        host, port = u.hostname, u.port
+        if u.scheme not in ("http", "https") or not host:
+            return None
+        host = host.rstrip(".")
+        if ":" in host:
+            host = f"[{ipaddress.ip_address(host)}]"
+        else:
+            host = host.encode("idna").decode()
+            if not re.fullmatch(r"[A-Za-z0-9._-]+", host):
+                return None
+    except (ValueError, UnicodeError):
+        return None
+    return f"{u.scheme}://{host.lower()}" + (f":{port}" if port else "")
+
+
+def app_path(url):
+    """Folder of a local app, such as /admin. Dropped if any part could be an ID or token."""
+    path = urllib.parse.urlsplit(url if "://" in url else "https://" + url).path
+    parts = [p for p in path.split("/") if p]
+    ok = len(parts) <= 3 and all(re.fullmatch(r"[A-Za-z][A-Za-z_.-]{0,19}", p) for p in parts)
+    return "/" + "/".join(parts) if parts and ok else ""
+
+
+def reduce_items(items):
+    out = []
+    for it in items:
+        urls = sorted(it.get("urls") or [], key=lambda u: not u.get("primary"))
+        href, site = next(((u["href"].strip(), o) for u in urls if (o := origin(u.get("href")))), ("", None))
+        path = app_path(href) if site else ""
+        if path and is_private(urllib.parse.urlsplit(site).hostname):
+            site += path                       # several local apps often share one host
+        out.append({"id": it["id"], "title": it.get("title", ""),
+                    "vault": (it.get("vault") or {}).get("name", ""), "site": site})
+    return out
+
+
+def cmd_export(a):
+    cmd = ["op", "item", "list", "--categories", "Login", "--format", "json"]
+    if a.vault:
+        cmd += ["--vault", a.vault]
+    try:
+        r = subprocess.run(cmd, stdout=subprocess.PIPE)      # prompts and errors stay visible
+    except FileNotFoundError:
+        sys.exit("The 1Password CLI ('op') is not installed. See README.md.")
+    if r.returncode:
+        sys.exit("'op item list' failed; see its message above.")
+    logins = reduce_items(json.loads(r.stdout))
+    private_write(a.logins, json.dumps(logins, indent=1, ensure_ascii=False))
+    print(f"{len(logins)} logins written to {a.logins} "
+          f"({sum(not l['site'] for l in logins)} without a usable website)")
+
+
+# ---------- fetching ----------
+def is_private(host):
+    """True/False, or None if the name does not resolve."""
+    try:
+        infos = socket.getaddrinfo(host.strip("[]"), None, type=socket.SOCK_STREAM)
+    except (OSError, UnicodeError):
+        return None
+    return any(not ipaddress.ip_address(i[4][0].split("%")[0]).is_global for i in infos)
+
+
+class Blocked(Exception):
+    pass
+
+
+class Redirects(urllib.request.HTTPRedirectHandler):
+    max_redirections = 6
+
+    def __init__(self, allow_private):
+        self.allow_private = allow_private
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        guard(newurl, self.allow_private)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def guard(url, allow_private):
+    u = urllib.parse.urlsplit(url)
+    if u.scheme not in ("http", "https") or not u.hostname:
+        raise Blocked("unsupported address")
+    # A public website must not be able to point this tool at the home network.
+    if not allow_private and is_private(u.hostname):
+        raise Blocked("public site points to a private address")
+
+
+class Site:
+    def __init__(self, base):
+        self.base, self.refused = base, None
+        self.private = is_private(urllib.parse.urlsplit(base).hostname)
+        self.deadline = time.monotonic() + SITE_BUDGET
+        ctx = ssl.create_default_context()
+        if self.private:                       # self-signed certificates are normal at home
+            ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE
+        self.opener = urllib.request.build_opener(
+            urllib.request.ProxyHandler({}), Redirects(bool(self.private)),
+            urllib.request.HTTPSHandler(context=ctx))
+
+    def get(self, url, limit, accept, errors_too=False):
+        left = self.deadline - time.monotonic()
+        if left <= 0:
+            raise TimeoutError("site took too long")
+        guard(url, bool(self.private))
+        req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": accept,
+                                                   "Accept-Encoding": "gzip"})
+        try:
+            r = self.opener.open(req, timeout=min(TIMEOUT, left))
+        except urllib.error.HTTPError as e:
+            # Routers and printers often send their login page with a 401 or 403.
+            if not errors_too or "html" not in e.headers.get("Content-Type", ""):
+                raise
+            self.refused, r = e.code, e
+        with r:
+            chunks, size = [], 0
+            while size <= limit:
+                if time.monotonic() > self.deadline:
+                    raise TimeoutError("site took too long")
+                c = r.read1(65536)
+                if not c:
+                    break
+                chunks.append(c)
+                size += len(c)
+            data = b"".join(chunks)[:limit]
+            if r.headers.get("Content-Encoding", "").lower() == "gzip":
+                data = zlib.decompressobj(47).decompress(data, limit)
+            return data, r.geturl(), r.headers
+
+
+class Links(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.icons, self.manifest, self.base = [], None, None
+
+    def handle_starttag(self, tag, attrs):
+        d = {k: v or "" for k, v in attrs}
+        if tag == "base" and d.get("href") and not self.base:
+            self.base = d["href"]
+        if tag != "link" or not d.get("href"):
+            return
+        rel = d.get("rel", "").lower().split()
+        if "manifest" in rel:
+            self.manifest = self.manifest or d["href"]
+        elif any(r.startswith("apple-touch-icon") for r in rel):
+            self.icons.append((d["href"], declared(d.get("sizes")) or 180, "touch icon"))
+        elif "icon" in rel:
+            svg = "svg" in d.get("type", "") or d["href"].lower().split("?")[0].endswith(".svg")
+            self.icons.append((d["href"], 512 if svg else declared(d.get("sizes")) or 32, "site icon"))
+
+
+def declared(s):
+    n = [int(x) for x in re.findall(r"(\d{1,4})[xX]\d", s or "")]
+    return max(n, default=512 if (s or "").lower() == "any" else 0)
+
+
+def decode(data):
+    """Return (RGBA image, native size, is_vector) or raise ValueError."""
+    head = data[:2000].lstrip().lower()
+    if b"<svg" in head or (head.startswith(b"<?xml") and b"<svg" in data[:20000].lower()):
+        r = subprocess.run(["rsvg-convert", "-w", str(SIZE), "-h", str(SIZE), "--keep-aspect-ratio"],
+                           input=data, capture_output=True, timeout=10)
+        if r.returncode:
+            raise ValueError("unreadable SVG")
+        im = Image.open(io.BytesIO(r.stdout), formats=("PNG",)).convert("RGBA")
+        return im, SIZE, True
+    im = Image.open(io.BytesIO(data), formats=FORMATS)
+    im.load()
+    return im.convert("RGBA"), min(im.size), False
+
+
+def blank(im):
+    alpha = im.getchannel("A")
+    if alpha.getextrema()[1] < 16:
+        return True
+    return all(hi - lo < 6 for lo, hi in im.getextrema())       # one flat colour
+
+
+def faint(im):
+    """See-through logo in near-black or near-white: vanishes in dark or light mode."""
+    small = im.resize((32, 32))
+    solid = [(r * 299 + g * 587 + b * 114) // 1000 for r, g, b, a in
+             (small.getpixel((x, y)) for y in range(32) for x in range(32)) if a > 128]
+    return bool(solid) and len(solid) < 820 and (max(solid) < 70 or min(solid) > 200)
+
+
+def candidates(site, url):
+    """Icons named by the page and its manifest, plus the three standard locations."""
+    page, final, headers = site.get(url, MAX_HTML, "text/html,*/*;q=0.5", errors_too=True)
+    p = Links()
+    p.feed(page.decode(headers.get_content_charset() or "utf-8", "replace")
+           if known(headers.get_content_charset()) else page.decode("utf-8", "replace"))
+    base = urllib.parse.urljoin(final, p.base or "")
+    found = [(urllib.parse.urljoin(base, h), s, k) for h, s, k in p.icons]
+    if p.manifest and not p.manifest.startswith("data:"):
+        found += manifest_icons(site, urllib.parse.urljoin(base, p.manifest))
+    for path, s in (("/apple-touch-icon.png", 180), ("/favicon.svg", 150), ("/favicon.ico", 16)):
+        found.append((urllib.parse.urljoin(final, path), s, "default location"))
+    seen, out = set(), []
+    for c in sorted(found, key=lambda c: -min(c[1], SIZE)):
+        if c[0] not in seen:
+            seen.add(c[0])
+            out.append(c)
+    # Always leave room for the guesses at the end of the list.
+    return (out[:MAX_CANDIDATES - 2] + out[-2:] if len(out) > MAX_CANDIDATES else out), final
+
+
+def manifest_icons(site, url):
+    found = []
+    try:
+        data, final, _ = site.get(url, 300_000, "*/*")
+        for i in json.loads(data.decode("utf-8-sig")).get("icons", []):
+            if i.get("src") and "monochrome" not in i.get("purpose", ""):
+                # maskable icons have wide padding: prefer the others
+                rank = declared(i.get("sizes")) or 192
+                rank = min(rank, 100) if i.get("purpose") == "maskable" else rank
+                found.append((urllib.parse.urljoin(final, i["src"]), rank, "app icon"))
+    except Exception:
+        pass
+    return found
+
+
+def web_root(site, folders):
+    """Second stage: well-known names in the web root (and app folder) that the page did not mention."""
+    found = []
+    for folder in folders:
+        for m in ("manifest.json", "site.webmanifest", "manifest.webmanifest"):
+            found += manifest_icons(site, folder + m)
+        found += [(folder + n, 0, "web root") for n in WEB_ROOT]
+    return found
+
+
+def known(charset):
+    try:
+        "".encode(charset or "utf-8")
+        return True
+    except LookupError:
+        return False
+
+
+def load(site, url):
+    if url.startswith("data:"):
+        head, _, body = url.partition(",")
+        raw = urllib.parse.unquote_to_bytes(body)
+        return base64.b64decode(raw) if head.endswith(";base64") else raw
+    return site.get(url, MAX_ICON, "image/*,*/*;q=0.5")[0]
+
+
+def explain(e):
+    if isinstance(e, urllib.error.HTTPError):
+        return f"site answered HTTP {e.code}"
+    e = getattr(e, "reason", e)
+    if isinstance(e, TimeoutError):
+        return "site did not answer in time"
+    if isinstance(e, ssl.SSLError):
+        return "certificate or TLS error"
+    return str(e)[:120] or type(e).__name__
+
+
+def collect(site, cands, icons, seen, tried):
+    for url, _, kind in cands:
+        if url in tried:
+            continue
+        tried.add(url)
+        try:
+            im, native, vector = decode(load(site, url))
+        except Exception:
+            continue
+        w, h = im.size
+        if blank(im) or max(w, h) > 2 * min(w, h):
+            continue
+        side = min(SIZE, max(w, h))
+        im.thumbnail((side, side), Image.LANCZOS)
+        square = Image.new("RGBA", (side, side))
+        square.paste(im, ((side - im.width) // 2, (side - im.height) // 2))
+        buf = io.BytesIO()
+        square.save(buf, "PNG", optimize=True)
+        digest = hashlib.sha256(buf.getvalue()).hexdigest()
+        if digest in seen:
+            continue
+        seen.add(digest)
+        icons.append({"png": buf.getvalue(), "size": native, "vector": vector, "kind": kind,
+                      "faint": faint(square),
+                      "source": url if not url.startswith("data:") else "embedded in page"})
+
+
+def search(base):
+    site = Site(base)
+    if site.private is None:
+        return [], "address does not exist (DNS)"
+    tries = [base]
+    if base.startswith("http://") and not site.private:
+        tries.insert(0, "https" + base[4:])
+    err, cands, final, offline = None, None, base, False
+    for t in tries:
+        try:
+            cands, final = candidates(site, t if urllib.parse.urlsplit(t).path else t + "/")
+            break
+        except Exception as e:
+            err = err or explain(e)
+            offline = not isinstance(e, urllib.error.HTTPError)
+    if cands is None and offline:
+        return [], err
+    if cands is None:       # front page refused: the default files are often still served
+        top = "/".join(tries[0].split("/")[:3])
+        cands = [(top + p, s, "default location") for p, s in
+                 (("/apple-touch-icon.png", 180), ("/favicon.svg", 150), ("/favicon.ico", 16))]
+    icons, seen, tried = [], set(), set()
+    collect(site, cands, icons, seen, tried)
+    if not any(i["size"] >= 128 and not i["faint"] for i in icons):
+        here = urllib.parse.urlsplit(final)
+        root = f"{here.scheme}://{here.netloc}/"
+        folders = [root]
+        app = (here.path if here.path.strip("/") else urllib.parse.urlsplit(base).path).strip("/").split("/")[0]
+        if app and (here.path.count("/") > 1 or urllib.parse.urlsplit(base).path):
+            folders.insert(0, f"{root}{app}/")
+        collect(site, web_root(site, dict.fromkeys(folders)), icons, seen, tried)
+    icons.sort(key=lambda i: (i["size"] < 64, i["faint"], -min(i["size"], SIZE)))
+    asked, got = (urllib.parse.urlsplit(x).hostname for x in (base, final))
+    note = f"redirected to {got}" if parent(asked) != parent(got) else ""
+    if icons and icons[0]["faint"] and not note:
+        note = "may be hard to see in dark or light mode"
+    return icons[:KEEP], note if icons else (
+        err or (f"site answered HTTP {site.refused}" if site.refused else "no usable icon found"))
+
+
+def parent(host):
+    """Rough registrable domain (example.co.uk, example.com); the host itself if unsure."""
+    if not host or re.fullmatch(r"[\d.]+|.*:.*", host):
+        return host
+    p = host.split(".")
+    n = 3 if len(p) > 2 and p[-2] in SECOND and len(p[-1]) == 2 else 2
+    top = ".".join(p[-n:])
+    return host if ".".join(p[-2:]) in SHARED else top
+
+
+def find_site(base):
+    try:
+        icons, note = search(base)
+        host = urllib.parse.urlsplit(base).hostname
+        top = parent(host)
+        if (not icons or icons[0]["size"] < 64) and top != host and not is_private(host):
+            more, _ = search("https://" + top)
+            if more and (not icons or more[0]["size"] > icons[0]["size"]):
+                return (more + icons)[:KEEP], f"icon taken from {top}"
+        return icons, note
+    except Exception as e:
+        return [], explain(e)
+
+
+def quality(icons, note):
+    if not icons:
+        return "none"
+    s = icons[0]["size"]
+    if s < 64:
+        return "poor"
+    return "good" if s >= 128 and not note else "check"
+
+
+# ---------- output ----------
+def cmd_find(a):
+    try:
+        logins = json.loads(a.logins.read_text())
+    except FileNotFoundError:
+        sys.exit(f"{a.logins} not found. Run 'op_icons.py export' first.")
+    sites = sorted({l["site"] for l in logins if l["site"]})
+    print(f"{len(logins)} logins, {len(sites)} different sites")
+    results, start = {}, time.monotonic()
+    with cf.ThreadPoolExecutor(a.workers) as pool:
+        jobs = {pool.submit(find_site, s): s for s in sites}
+        for n, job in enumerate(cf.as_completed(jobs), 1):
+            results[jobs[job]] = job.result()
+            print(f"\r{n}/{len(sites)}", end="", flush=True)
+    print()
+    icon_dir = a.out / "icons"
+    icon_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    a.out.chmod(0o700)
+    page_sites, meta = {}, {}
+    for s, (icons, note) in results.items():
+        name = re.sub(r"[^A-Za-z0-9.-]", "_", s.split("://")[1])
+        if s.startswith("http://"):
+            name += "_http"
+        entries = []
+        for i, ic in enumerate(icons):
+            f = f"{name}{'' if i == 0 else f'_{i + 1}'}.png"
+            private_write(icon_dir / f, ic["png"])
+            entries.append({"file": f"icons/{f}", "source": ic["source"], "found_as": ic["kind"],
+                            "size": "vector" if ic["vector"] else ic["size"]})
+        meta[s] = {"quality": quality(icons, note), "note": note, "icons": entries}
+        page_sites[s] = {**meta[s], "data": [base64.b64encode(i["png"]).decode() for i in icons]}
+    rows = [{**l, **(meta.get(l["site"]) or
+                     {"quality": "none", "note": "no website saved in this login", "icons": []})}
+            for l in logins]
+    private_write(a.out / "icons.json", json.dumps(rows, indent=1, ensure_ascii=False))
+    data = json.dumps({"logins": logins, "sites": page_sites}, ensure_ascii=False)
+    page = (HERE / "review_template.html").read_text().replace("__DATA__", data.replace("<", "\\u003c"))
+    private_write(a.out / "review.html", page)
+    count = {q: sum(r["quality"] == q for r in rows) for q in ("good", "check", "poor", "none")}
+    print(", ".join(f"{v} {k}" for k, v in count.items()), f"({time.monotonic() - start:.0f}s)")
+    print(f"Open {a.out / 'review.html'}")
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(required=True)
+    e = sub.add_parser("export")
+    e.add_argument("--vault", help="only this vault")
+    e.set_defaults(run=cmd_export)
+    f = sub.add_parser("find")
+    f.add_argument("--out", type=Path, default=HERE / "output")
+    f.add_argument("--workers", type=int, default=12)
+    f.set_defaults(run=cmd_find)
+    for s in (e, f):
+        s.add_argument("--logins", type=Path, default=HERE / "logins.json")
+    a = p.parse_args()
+    a.run(a)
+
+
+if __name__ == "__main__":
+    main()
