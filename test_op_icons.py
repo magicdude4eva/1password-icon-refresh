@@ -175,12 +175,38 @@ class NameLookups(unittest.TestCase):
             d = Path(d)
             (d / "logins.json").write_text(json.dumps(
                 [{"id": str(i), "title": "", "vault": "", "site": f"https://s{i}.invalid"} for i in range(20)]))
-            args = argparse.Namespace(logins=d / "logins.json", out=d / "out", workers=4, no_app_logos=True,
+            args = argparse.Namespace(logins=d / "logins.json", out=d / "out", workers=4, no_app_logos=True, missing=False,
                                       selected=None)
             with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(SystemExit), \
                     mock.patch.object(o, "find_site", return_value=([], "address could not be looked up (DNS)")):
                 o.cmd_find(args)
             self.assertFalse((d / "out").exists())
+
+
+class Busy(unittest.TestCase):
+    def test_stops_asking_and_tries_again_later(self):
+        routes = {"/": (429, b"<html>")}
+        server, base = serve(routes)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.assertEqual(o.find_site(base), ([], o.BUSY))
+
+        def calm_down(_):
+            routes.update({"/": b"<html>", "/logo192.png": png(192)})
+        with mock.patch.object(o.time, "sleep", calm_down), contextlib.redirect_stdout(io.StringIO()):
+            icons, note = o.search_all([base], {}, 1)[base]
+        self.assertEqual((icons[0]["size"], note), (192, ""))
+
+    def test_missing_keeps_good_icons(self):
+        def row(site, size, **more):
+            return {"site": site, "note": "", **more,
+                    "icons": [{"file": "a.png", "size": size, "found_as": "x", "source": "y"}]}
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "a.png").write_bytes(png(8))
+            (Path(d) / "icons.json").write_text(json.dumps(
+                [row("big", 128), row("svg", "vector"), row("small", 64), row("main", 512, icon_site="other")]))
+            self.assertEqual(sorted(o.keep_found(Path(d))), ["big", "svg"])
+            self.assertEqual(o.keep_found(Path(d) / "none"), {})
 
 
 class OtherAddresses(unittest.TestCase):
@@ -216,7 +242,7 @@ class OtherAddresses(unittest.TestCase):
             (d / "logins.json").write_text(json.dumps([
                 {"id": "1", "title": "Two", "vault": "V", "site": main_url, "other_sites": [other_url]},
                 {"id": "2", "title": "One", "vault": "V", "site": main_url}]))
-            args = argparse.Namespace(logins=d / "logins.json", out=d / "out", workers=2, no_app_logos=True,
+            args = argparse.Namespace(logins=d / "logins.json", out=d / "out", workers=2, no_app_logos=True, missing=False,
                                       selected=None)
             with contextlib.redirect_stdout(io.StringIO()):
                 o.cmd_find(args)

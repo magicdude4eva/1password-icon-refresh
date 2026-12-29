@@ -29,6 +29,7 @@ WEB_ROOT = ("favicon.svg", "icon.svg", "logo.svg", "android-chrome-512x512.png",
             "icon.png", "logo.png", "favicon.png", "favicon-32x32.png", "favicon.ico")
 warnings.simplefilter("error", Image.DecompressionBombWarning)
 FORMATS = ("PNG", "ICO", "JPEG", "WEBP", "GIF", "BMP")
+RETRY_GAP = 3                          # seconds between sites that asked for fewer requests
 LOGOS = "https://raw.githubusercontent.com/homarr-labs/dashboard-icons/main/"
 # Sign-in services used by many companies: they show their own logo, not the company's.
 SIGN_IN = ("ciamlogin.com", "b2clogin.com", "microsoftonline.com", "auth0.com", "okta.com", "onelogin.com",
@@ -174,6 +175,9 @@ class Blocked(Exception):
     pass
 
 
+BUSY = "site answered HTTP 429, too many requests"
+
+
 class Redirects(urllib.request.HTTPRedirectHandler):
     max_redirections = 6
 
@@ -197,6 +201,7 @@ def guard(url, allow_private):
 class Site:
     def __init__(self, base):
         self.base, self.refused = base, None
+        self.busy = False                      # the site asked for fewer requests (HTTP 429)
         self.clues = []                        # (where, text) that may name the app
         self.private = is_private(urllib.parse.urlsplit(base).hostname)    # may wait its turn
         self.deadline = time.monotonic() + SITE_BUDGET
@@ -211,12 +216,17 @@ class Site:
         left = self.deadline - time.monotonic()
         if left <= 0:
             raise TimeoutError("site took too long")
+        if self.busy:
+            raise Blocked(BUSY)
         guard(url, bool(self.private))
         req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": accept,
                                                    "Accept-Encoding": "gzip"})
         try:
             r = self.opener.open(req, timeout=min(TIMEOUT, left))
         except urllib.error.HTTPError as e:
+            if e.code == 429:
+                self.busy = True
+                raise
             for realm in re.findall(r'realm="([^"]{1,80})"', e.headers.get("WWW-Authenticate", "")):
                 self.clues.append(("login prompt", realm))
             # Routers and printers often send their login page with a 401 or 403.
@@ -373,7 +383,7 @@ def explain(e):
     if isinstance(getattr(e, "reason", e), socket.gaierror):
         return "address could not be looked up (DNS)"
     if isinstance(e, urllib.error.HTTPError):
-        return f"site answered HTTP {e.code}"
+        return BUSY if e.code == 429 else f"site answered HTTP {e.code}"
     e = getattr(e, "reason", e)
     if isinstance(e, TimeoutError):
         return "site did not answer in time"
@@ -445,6 +455,8 @@ def search(base, clues=None):
     icons.sort(key=lambda i: (i["size"] < 64, i["faint"], -min(i["size"], SIZE)))
     asked, got = (urllib.parse.urlsplit(x).hostname for x in (base, final))
     note = f"redirected to {got}" if parent(asked) != parent(got) else ""
+    if site.busy and (not icons or icons[0]["size"] < 128):
+        return icons[:KEEP], BUSY
     if icons and icons[0]["faint"] and not note:
         note = "may be hard to see in dark or light mode"
     return icons[:KEEP], note if icons else (
@@ -595,7 +607,38 @@ def search_all(sites, clues, workers):
             results[jobs[job]] = job.result()
             print(f"\r{n}/{len(sites)}", end="", flush=True)
     print()
+    # Shop platforms count requests to all their shops together, so ask again one at a time.
+    busy = [s for s, (_, note) in results.items() if note == BUSY]
+    if busy:
+        print(f"{len(busy)} sites asked for fewer requests; trying them again slowly")
+    for s in busy:
+        time.sleep(RETRY_GAP)
+        icons, note = find_site(s, clues[s])
+        if icons or not results[s][0]:
+            results[s] = icons, note
     return results
+
+
+def keep_found(out):
+    """Results of the previous search that need no new one: site -> (icons, note)."""
+    kept = {}
+    try:
+        rows = json.loads((out / "icons.json").read_text())
+    except FileNotFoundError:
+        return kept
+    for row in rows:
+        site, icons = row["site"], []
+        if not site or row.get("icon_site", site) != site or site in kept:
+            continue
+        for i in row["icons"]:
+            f = out / i["file"]
+            if f.is_file():
+                vector = i["size"] == "vector"
+                icons.append({"png": f.read_bytes(), "size": SIZE if vector else i["size"], "vector": vector,
+                              "kind": i["found_as"], "source": i["source"], "faint": False})
+        if icons and icons[0]["size"] >= 128:
+            kept[site] = icons, row["note"]
+    return kept
 
 
 def weak(results, site):
@@ -628,7 +671,10 @@ def cmd_find(a):
     sites = sorted({l["site"] for l in logins if l["site"]})
     print(f"{len(logins)} logins, {len(sites)} different sites")
     clues, start = {}, time.monotonic()
-    results = search_all(sites, clues, a.workers)
+    kept = {s: r for s, r in keep_found(a.out).items() if s in sites} if a.missing else {}
+    if kept:
+        print(f"{len(kept)} sites already have a good icon")
+    results = kept | search_all([s for s in sites if s not in kept], clues, a.workers)
     others = sorted({o for l in logins if weak(results, l["site"]) for o in alternatives(l)} - set(results))
     if others:
         print(f"{len(others)} other saved addresses, for logins without a good icon")
@@ -677,6 +723,7 @@ def main():
     e.set_defaults(run=cmd_export)
     f = sub.add_parser("find")
     f.add_argument("--workers", type=int, default=12)
+    f.add_argument("--missing", action="store_true", help="search only the sites without a good icon so far")
     f.add_argument("--no-app-logos", action="store_true", help="contact only the sites themselves")
     f.set_defaults(run=cmd_find)
     g = sub.add_parser("page")
