@@ -97,6 +97,50 @@ class Finding(unittest.TestCase):
         self.assertIn("refused", o.find_site(base)[1])
 
 
+class AppLogos(unittest.TestCase):
+    NAMES = {"restic", "brother", "home-assistant", "home", "printer", "hp", "3cx"}
+
+    def test_match(self):
+        def match(*texts):
+            return o.match_app([(str(i), t) for i, t in enumerate(texts)], self.NAMES)
+        self.assertEqual(match("rest-server", "Restic backup"), ("restic", "1"))
+        self.assertEqual(match("Brother DCP-L3560CDW series"), ("brother", "0"))
+        self.assertEqual(match("My Home Assistant"), ("home-assistant", "0"))
+        self.assertIsNone(match("Home printer", "Brotherhood", ""))
+
+    def logos(self, site, icons, clues=()):
+        asked, results = [], {site: (icons, "")}
+
+        def fetch(path):
+            asked.append(path)
+            return json.dumps(dict.fromkeys(self.NAMES)).encode() if path == "metadata.json" else png(400)
+        o.add_logos(results, {site: list(clues)}, {site: ["Backup"]}, fetch)
+        return asked, results[site]
+
+    def test_local_site_gets_logo(self):
+        asked, (icons, note) = self.logos("http://192.168.1.2", [], [("page title", "Restic")])
+        self.assertEqual(asked, ["metadata.json", "png/restic.png"])
+        self.assertEqual((icons[0]["kind"], note), ("app logo", "looks like restic, going by the page title"))
+        self.assertEqual(o.quality(icons, note), "check")
+
+    def test_usable_own_icon_stays_first(self):
+        _, (icons, _) = self.logos("http://192.168.1.2", [{"size": 96, "kind": "own"}], [("page title", "Restic")])
+        self.assertEqual([i["kind"] for i in icons], ["own", "app logo"])
+
+    def test_nothing_is_fetched_without_need(self):
+        self.assertEqual(self.logos("http://192.168.1.2", [{"size": 128}])[0], [])      # good icon
+        self.assertEqual(self.logos("https://1.1.1.1", [])[0], [])                      # public site
+        self.assertEqual(self.logos("http://192.168.1.2", [])[0], ["metadata.json"])    # not recognised
+
+    def test_clues_are_read(self):
+        server, base = serve({"/": b"<html><title>Brother X1</title><svg><title>no</title></svg>"})
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        clues = []
+        o.find_site(base, clues)
+        self.assertEqual(clues, [("page title", "Brother X1")])
+
+
 class Privacy(unittest.TestCase):
     def test_export_keeps_only_what_is_needed(self):
         item = {"id": "1", "title": "T", "vault": {"id": "v", "name": "V"}, "additional_information": "SECRET",

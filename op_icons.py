@@ -4,7 +4,8 @@
   op_icons.py export            1Password CLI -> logins.json (id, title, vault, site only)
   op_icons.py find              logins.json   -> output/icons.json, output/icons/, output/review.html
 
-Each site is contacted directly; no third-party icon service is used.
+Each site is contacted directly. Only local logins without a good icon use an outside source:
+the logo of the recognised app, from the Dashboard Icons collection on GitHub.
 """
 import argparse, base64, concurrent.futures as cf, hashlib, io, ipaddress, json, os
 import re, socket, ssl, subprocess, sys, tempfile, time, urllib.error, urllib.parse, urllib.request
@@ -26,6 +27,10 @@ WEB_ROOT = ("favicon.svg", "icon.svg", "logo.svg", "android-chrome-512x512.png",
             "icon.png", "logo.png", "favicon.png", "favicon-32x32.png", "favicon.ico")
 warnings.simplefilter("error", Image.DecompressionBombWarning)
 FORMATS = ("PNG", "ICO", "JPEG", "WEBP", "GIF", "BMP")
+LOGOS = "https://raw.githubusercontent.com/homarr-labs/dashboard-icons/main/"
+# Names in that collection that are also everyday words, so a match would mean nothing.
+GENERIC = {"git", "router", "printer", "dashboard", "box", "music", "video", "files", "settings", "nginx",
+           "apache", "server", "home", "web", "login", "admin", "status", "cloud", "local"}
 # Suffixes under which each name belongs to somebody else: never use the parent's icon.
 SHARED = {"github.io", "gitlab.io", "pages.dev", "workers.dev", "herokuapp.com", "netlify.app",
           "vercel.app", "blogspot.com", "wordpress.com", "web.app", "firebaseapp.com", "myshopify.com",
@@ -141,6 +146,7 @@ def guard(url, allow_private):
 class Site:
     def __init__(self, base):
         self.base, self.refused = base, None
+        self.clues = []                        # (where, text) that may name the app
         self.private = is_private(urllib.parse.urlsplit(base).hostname)
         self.deadline = time.monotonic() + SITE_BUDGET
         ctx = ssl.create_default_context()
@@ -160,6 +166,8 @@ class Site:
         try:
             r = self.opener.open(req, timeout=min(TIMEOUT, left))
         except urllib.error.HTTPError as e:
+            for realm in re.findall(r'realm="([^"]{1,80})"', e.headers.get("WWW-Authenticate", "")):
+                self.clues.append(("login prompt", realm))
             # Routers and printers often send their login page with a 401 or 403.
             if not errors_too or "html" not in e.headers.get("Content-Type", ""):
                 raise
@@ -184,9 +192,13 @@ class Links(HTMLParser):
     def __init__(self):
         super().__init__()
         self.icons, self.manifest, self.base = [], None, None
+        self.title, self.in_title, self.names = "", False, []
 
     def handle_starttag(self, tag, attrs):
         d = {k: v or "" for k, v in attrs}
+        self.in_title = tag == "title" and not self.title
+        if tag == "meta" and d.get("name", "").lower() in ("application-name", "apple-mobile-web-app-title"):
+            self.names.append(d.get("content", "")[:80])
         if tag == "base" and d.get("href") and not self.base:
             self.base = d["href"]
         if tag != "link" or not d.get("href"):
@@ -199,6 +211,13 @@ class Links(HTMLParser):
         elif "icon" in rel:
             svg = "svg" in d.get("type", "") or d["href"].lower().split("?")[0].endswith(".svg")
             self.icons.append((d["href"], 512 if svg else declared(d.get("sizes")) or 32, "site icon"))
+
+    def handle_endtag(self, tag):
+        self.in_title = False
+
+    def handle_data(self, data):
+        if self.in_title:
+            self.title = (self.title + data)[:200]
 
 
 def declared(s):
@@ -242,6 +261,7 @@ def candidates(site, url):
     p = Links()
     p.feed(page.decode(headers.get_content_charset() or "utf-8", "replace")
            if known(headers.get_content_charset()) else page.decode("utf-8", "replace"))
+    site.clues += [("page name", n) for n in p.names] + [("page title", p.title)]
     base = urllib.parse.urljoin(final, p.base or "")
     found = [(urllib.parse.urljoin(base, h), s, k) for h, s, k in p.icons]
     if p.manifest and not p.manifest.startswith("data:"):
@@ -309,13 +329,13 @@ def explain(e):
     return str(e)[:120] or type(e).__name__
 
 
-def collect(site, cands, icons, seen, tried):
+def collect(site, cands, icons, seen, tried, load_with=None):
     for url, _, kind in cands:
         if url in tried:
             continue
         tried.add(url)
         try:
-            im, native, vector = decode(load(site, url))
+            im, native, vector = decode(load_with(url) if load_with else load(site, url))
         except Exception:
             continue
         w, h = im.size
@@ -336,8 +356,10 @@ def collect(site, cands, icons, seen, tried):
                       "source": url if not url.startswith("data:") else "embedded in page"})
 
 
-def search(base):
+def search(base, clues=None):
     site = Site(base)
+    if clues is not None:
+        site.clues = clues
     if site.private is None:
         return [], "address does not exist (DNS)"
     tries = [base]
@@ -386,9 +408,10 @@ def parent(host):
     return host if ".".join(p[-2:]) in SHARED else top
 
 
-def find_site(base):
+def find_site(base, clues=None):
+    """Return (icons, note). Anything that may name the app is added to the list clues."""
     try:
-        icons, note = search(base)
+        icons, note = search(base, clues)
         host = urllib.parse.urlsplit(base).hostname
         top = parent(host)
         if (not icons or icons[0]["size"] < 64) and top != host and not is_private(host):
@@ -409,6 +432,60 @@ def quality(icons, note):
     return "good" if s >= 128 and not note else "check"
 
 
+# ---------- logos for local apps ----------
+def is_local(host):
+    if host.endswith((".local", ".lan", ".home.arpa", ".internal")):
+        return True                            # also when the device is off
+    return bool(is_private(host))
+
+
+def match_app(clues, names):
+    """First clue that contains a known app name, longest name first: (app, where) or None."""
+    for where, text in clues:
+        words = re.findall(r"[a-z0-9]+", text.lower())
+        for n in (4, 3, 2, 1):
+            for i in range(len(words) - n + 1):
+                app = "-".join(words[i:i + n])
+                if app in names and app not in GENERIC and (len(app) > 2 or app == "hp") and not app.isdigit():
+                    return app, where
+    return None
+
+
+def add_logos(results, clues, titles, fetch=None):
+    """Offer the app's logo for local sites without a good icon. Matching happens on this computer."""
+    todo = [s for s, (icons, _) in results.items()
+            if (not icons or icons[0]["size"] < 128) and is_local(urllib.parse.urlsplit(s).hostname)]
+    if not todo:
+        return 0
+    source = Site(LOGOS)
+    fetch = fetch or (lambda path: source.get(LOGOS + path, MAX_ICON, "*/*")[0])
+    try:
+        names = set(json.loads(fetch("metadata.json")))
+    except Exception as e:
+        print(f"App logos skipped: {explain(e)}")
+        return 0
+    added = 0
+    for s in todo:
+        host = urllib.parse.urlsplit(s).hostname
+        name = "" if re.fullmatch(r"[\d.]+|.*:.*", host) else host.split(".")[0]
+        hit = match_app(clues.get(s, []) + [("address", name)] + [("login title", t) for t in titles[s]], names)
+        if not hit:
+            continue
+        source.deadline = time.monotonic() + SITE_BUDGET
+        found = []
+        collect(source, [(LOGOS + f"png/{hit[0]}.png", 0, "app logo")], found, set(), set(),
+                load_with=lambda url: fetch(url[len(LOGOS):]))
+        if not found:
+            continue
+        icons, note = results[s]
+        if icons and icons[0]["size"] >= 64:   # its own icon is usable: offer the logo second
+            results[s] = (icons[:1] + found + icons[1:])[:KEEP], note
+        else:
+            results[s] = (found + icons)[:KEEP], f"looks like {hit[0]}, going by the {hit[1]}"
+        added += 1
+    return added
+
+
 # ---------- output ----------
 def cmd_find(a):
     try:
@@ -417,13 +494,16 @@ def cmd_find(a):
         sys.exit(f"{a.logins} not found. Run 'op_icons.py export' first.")
     sites = sorted({l["site"] for l in logins if l["site"]})
     print(f"{len(logins)} logins, {len(sites)} different sites")
-    results, start = {}, time.monotonic()
+    results, clues, start = {}, {s: [] for s in sites}, time.monotonic()
     with cf.ThreadPoolExecutor(a.workers) as pool:
-        jobs = {pool.submit(find_site, s): s for s in sites}
+        jobs = {pool.submit(find_site, s, clues[s]): s for s in sites}
         for n, job in enumerate(cf.as_completed(jobs), 1):
             results[jobs[job]] = job.result()
             print(f"\r{n}/{len(sites)}", end="", flush=True)
     print()
+    if not a.no_app_logos:
+        titles = {s: [l["title"] for l in logins if l["site"] == s] for s in sites}
+        print(f"{add_logos(results, clues, titles)} app logos added for local logins")
     icon_dir = a.out / "icons"
     icon_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     a.out.chmod(0o700)
@@ -461,6 +541,7 @@ def main():
     f = sub.add_parser("find")
     f.add_argument("--out", type=Path, default=HERE / "output")
     f.add_argument("--workers", type=int, default=12)
+    f.add_argument("--no-app-logos", action="store_true", help="contact only the sites themselves")
     f.set_defaults(run=cmd_find)
     for s in (e, f):
         s.add_argument("--logins", type=Path, default=HERE / "logins.json")

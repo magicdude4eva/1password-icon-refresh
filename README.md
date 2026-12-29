@@ -49,7 +49,7 @@ Then open `output/review.html`. For each login:
 | Result | Meaning |
 |---|---|
 | Good | 128 px or more |
-| Please check | 64 to 127 px, taken from a parent domain, after a redirect, or hard to see in dark or light mode |
+| Please check | 64 to 127 px, a recognised app's logo, taken from a parent domain, after a redirect, or hard to see in dark or light mode |
 | Low resolution | Under 64 px |
 | No icon | None found. The page says why. |
 
@@ -62,6 +62,8 @@ This rates the size, not whether it is the right logo.
 3. **Web root:** if nothing of 128 px or more turned up, about 20 other common names, such as `/manifest.json`, `/logo.svg`, `/logo192.png` and `/android-chrome-512x512.png`.
 4. **Parent domain:** for public sites with nothing usable, `example.com` for `login.example.com`.
 
+5. **App logo:** for local devices and apps still without an icon of 128 px or more, the logo of the app they appear to be. See below.
+
 Every file must be a real, roughly square image that is not one flat colour. Many apps answer every address with their web page, so "200 OK" proves nothing. SVGs are converted to PNG, and larger icons are reduced to 256 px.
 
 ### Local devices and apps
@@ -70,13 +72,18 @@ Every file must be a real, roughly square image that is not one flat colour. Man
 - Self-signed certificates are accepted for private addresses.
 - Icons are also read from login pages that answer with an error such as 401.
 - If the saved address has a folder, such as `http://192.168.1.2/admin`, that folder is searched before the web root. So several apps on one host can have their own icons.
-- The tool never signs in. If a device serves icons only after login, save one from your browser instead.
+- The tool never signs in. If a device serves icons only after login, it can often still be recognised.
+
+**Recognising the app:** the tool compares names from the login prompt, page title, address and login title, in that order, with the list of [Dashboard Icons](https://github.com/homarr-labs/dashboard-icons), a collection of logos for self-hosted apps. A page titled "Brother DCP-L3560CDW series" gets the Brother logo, for example. This also works for `.local` devices that are switched off, if their name or login title gives them away.
+
+It is a guess, so the page says what it was based on. If the device has a usable icon of its own (64 px or more), that stays first. Turn this off with `find --no-app-logos`.
 
 ## Privacy
 
 - `op item list` can include user names. Only the ID, title, vault name and site address are saved. The rest is dropped in memory, and passwords are never requested.
 - Of the address, only the scheme, host and port are kept. For private addresses a short folder is kept too, unless it looks like an ID.
-- Sites are contacted directly and see your IP address. No icon service is used, and the review page loads nothing from the internet.
+- Sites are contacted directly and see your IP address. The review page loads nothing from the internet.
+- One outside source is used, for local logins only: GitHub, which hosts Dashboard Icons. The list of app names is downloaded and compared on your computer, then only the matching logos are fetched. GitHub sees your IP address and those app names, not your addresses or login titles. `--no-app-logos` avoids it.
 - A public site cannot send the tool to a private address. The check runs before each request, so it does not stop DNS rebinding.
 - `logins.json` and `output/` show where you have accounts. Only your user can read them, and Git ignores them. Delete them when you are done:
 
