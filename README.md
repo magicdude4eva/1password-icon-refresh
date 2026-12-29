@@ -51,16 +51,37 @@ python3 op_icons.py find
 
 `export` takes `--vault NAME` to limit it to one vault. `find --missing` searches only the sites that have no good icon so far, and never replaces an icon with a smaller one.
 
-Then open `output/review.html`. For each login:
+Then open `output/review.html`:
 
-1. Select **Copy title** and search for it in 1Password. Edit the login, open the menu on its icon and choose a new one.
-2. On the page, pick one of up to three icons and select **Copy path**.
-3. In the file dialog, press `Ctrl+L`, paste the path and press `Enter`, then open the file. This works in GTK file dialogs and in [Luciole](https://github.com/noctalia-dev/luciole), and saves downloading anything. If your dialog has no path field, use **Download** instead.
+![The review page: each login with up to three icons, its result, and buttons to copy the title, copy the icon's path or download it](docs/review-page.png)
+
+*Sample logins. The page shows your own.*
+
+For each login:
+
+1. Select **Copy title** and search for it in 1Password.
+2. On the page, pick one of up to three icons. The first one is preselected.
+3. Set it in 1Password in one of the ways below.
 4. Tick **Done**. The ticks are kept in that browser.
 
-The 1Password 8 app has [no drag and drop or paste for icons](https://www.1password.community/1password-at-home-31/please-restore-the-ability-to-paste-or-drag-and-drop-a-new-item-icon-19071), so the file dialog cannot be avoided.
+### Ways to set an icon
 
-If you download icons instead, save them in `output/icons_selected/` and keep the file names. Those logins can be marked as done for you. Rebuild the page, then reload it in the browser. This takes a moment and contacts no site:
+In the 1Password app, open the login and select **Edit**, then the arrow on its icon, then **Choose New Icon**. A file dialog opens. Afterwards select **Save**. ([1Password's instructions](https://1password.com/blog/personalize-1password-custom-icons))
+
+| Way | Good for | How |
+|---|---|---|
+| **Copy path** | Most logins, saves downloading anything | In the file dialog press `Ctrl+L`, paste the path, press `Enter` and open the file. For GTK dialogs and [Luciole](https://github.com/noctalia-dev/luciole), where you can also double-click the path bar. |
+| **Download** | Dialogs without a path field | Save the icon in `output/icons_selected/`, keep the file name, and pick it in the file dialog. |
+| **Your own image** | No icon, or only a small or wrong one | Save a logo from the company's website or app, best as a square PNG of 180 px or more, and pick it in the file dialog. |
+
+What does not work:
+
+- **Drag and drop or paste:** 1Password 8 [does not accept them for icons](https://www.1password.community/1password-at-home-31/please-restore-the-ability-to-paste-or-drag-and-drop-a-new-item-icon-19071).
+- **By script:** the 1Password CLI and SDKs cannot change icons.
+
+### Mark downloaded icons as done
+
+Logins whose icon is in `output/icons_selected/` can be marked as done for you. An image of your own counts too if it is named after the site, such as `example.com.png`. Rebuild the page, then reload it in the browser. This takes a moment and contacts no site:
 
 ```bash
 python3 op_icons.py page
@@ -69,6 +90,8 @@ python3 op_icons.py page
 - If several logins share a site, they show "downloaded" but are not marked as done, because each one has to be set in 1Password.
 - If you untick a login, it stays unticked.
 - To use another folder, add `--selected FOLDER`. `find` checks the folder too.
+
+### Results
 
 `output/icons.json` holds the same list as data: ID, title, vault, site, whether it is done, and the file, source and size of each icon.
 
