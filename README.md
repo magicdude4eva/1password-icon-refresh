@@ -101,13 +101,13 @@ It is a guess, so the page says what it was based on. If the device has a usable
 
 On Linux, select your account at the top of the 1Password sidebar, then **Settings > Privacy**, and turn off **Show app and website icons**. The browser extension has its own switch under **Settings > Appearance & shortcuts**.
 
-Logins without an icon of your own then get a generic one. This does not make the search itself private: this tool contacts each site once per search, see [Privacy](#privacy).
+Logins without an icon of your own then get a generic one.
 
 ## Privacy
 
 - `op item list` can include user names. Only the ID, title, vault name and site address are saved. The rest is dropped in memory, and passwords are never requested.
 - Of each address, only the scheme, host and port are kept. For private addresses a short folder is kept too, unless it looks like an ID.
-- Sites are contacted directly and see your IP address. The review page loads nothing from the internet.
+- Icons come straight from the sites you have logins for, which you visit anyway. No icon server in between sees the list. The review page loads nothing from the internet.
 - One outside source is used, for local logins only: GitHub, which hosts Dashboard Icons. The list of app names is downloaded and compared on your computer, then only the matching logos are fetched. GitHub sees your IP address and those app names, not your addresses or login titles. `--no-app-logos` avoids it.
 - A public site cannot send the tool to a private address. Each name is looked up once per run, so the address that was checked is the one that is used.
 - `logins.json` and `output/` show where you have accounts. Only your user can read them, and Git ignores them. Delete them when you are done. This includes your saved icons:
