@@ -518,7 +518,7 @@ def write_page(out, rows, folder):
             sites[row["site"]] = {"quality": row["quality"], "note": row["note"], "icons": icons, "data": [
                 base64.b64encode((out / i["file"]).read_bytes()).decode() for i in icons]}
     logins = [{k: row[k] for k in ("id", "title", "vault", "site", "downloaded", "done")} for row in rows]
-    data = json.dumps({"logins": logins, "sites": sites}, ensure_ascii=False)
+    data = json.dumps({"folder": str(out.resolve()), "logins": logins, "sites": sites}, ensure_ascii=False)
     page = (HERE / "review_template.html").read_text().replace("__DATA__", data.replace("<", "\\u003c"))
     private_write(out / "review.html", page)
     print(f"{sum(r['downloaded'] for r in rows)} logins with a downloaded icon, "

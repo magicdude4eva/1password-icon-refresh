@@ -26,7 +26,7 @@ main{max-width:1000px;margin:auto;padding:16px 20px}
 <main id="list"></main>
 <script type="application/json" id="data">__DATA__</script>
 <script>
-const {logins,sites}=JSON.parse(document.getElementById('data').textContent),$=id=>document.getElementById(id);
+const {folder,logins,sites}=JSON.parse(document.getElementById('data').textContent),$=id=>document.getElementById(id);
 const KEY='op-icons-done';let done,undone;
 const load=k=>{try{return new Set(JSON.parse(localStorage.getItem(k)||'[]'))}catch{return new Set()}};
 const save=(k,v)=>{try{localStorage.setItem(k,JSON.stringify([...v]))}catch{}};
@@ -44,11 +44,12 @@ function row(l){
     [...icons.children].forEach((b,n)=>b.setAttribute('aria-pressed',n===pick))};
   s.data.forEach((d,n)=>{const b=el('button',{title:s.icons[n].source,onclick(){pick=n;show()}},el('img',{src:'data:image/png;base64,'+d,alt:'Icon option '+(n+1),loading:'lazy'}));icons.append(b)});
   const act=el('div',{className:'act'});
-  if(s.icons.length)act.append(dl);
-  const copy=el('button',{textContent:'Copy title',async onclick(){try{await navigator.clipboard.writeText(l.title);copy.textContent='Copied'}catch{copy.textContent='Copy failed'}setTimeout(()=>copy.textContent='Copy title',1200)}});
+  const copier=(name,text)=>{const b=el('button',{textContent:name,async onclick(){try{await navigator.clipboard.writeText(text());b.textContent='Copied'}catch{b.textContent='Copy failed'}setTimeout(()=>b.textContent=name,1200)}});return b};
   const r=el('div',{className:'row'+(isDone(l)?' done':'')});
   const box=el('input',{type:'checkbox',checked:isDone(l),onchange(){if(box.checked){done.add(l.id);undone.delete(l.id)}else{done.delete(l.id);undone.add(l.id)}save(KEY,done);save(KEY+'-off',undone);draw()}});
-  act.append(copy,el('label',{},box,' Done'));
+  act.append(copier('Copy title',()=>l.title));
+  if(s.icons.length)act.append(copier('Copy path',()=>folder+'/'+s.icons[pick].file),dl);
+  act.append(el('label',{},box,' Done'));
   r.append(icons,el('div',{},el('div',{className:'t',textContent:l.title||'(no title)'}),el('div',{className:'d',textContent:[host,l.vault].filter(Boolean).join(' · ')}),info),act);
   show();return r}
 function draw(){const q=$('q').value.toLowerCase(),f=$('f').value;

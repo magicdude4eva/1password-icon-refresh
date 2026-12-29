@@ -39,12 +39,14 @@ python3 op_icons.py find
 
 Then open `output/review.html`. For each login:
 
-1. Pick one of up to three icons, select **Download** and save it in `output/icons_selected/`. Keep the file name.
-2. Select **Copy title** and search for it in 1Password.
-3. Edit the login, select its icon and choose the downloaded file.
+1. Select **Copy title** and search for it in 1Password. Edit the login, open the menu on its icon and choose a new one.
+2. On the page, pick one of up to three icons and select **Copy path**.
+3. In the file dialog, press `Ctrl+L`, paste the path and press `Enter`, then open the file. This works in GTK file dialogs and in [Luciole](https://github.com/noctalia-dev/luciole), and saves downloading anything. If your dialog has no path field, use **Download** instead.
 4. Tick **Done**. The ticks are kept in that browser.
 
-Logins whose icon is in `output/icons_selected/` can also be marked as done for you. Rebuild the page, then reload it in the browser. This takes a moment and contacts no site:
+The 1Password 8 app has [no drag and drop or paste for icons](https://www.1password.community/1password-at-home-31/please-restore-the-ability-to-paste-or-drag-and-drop-a-new-item-icon-19071), so the file dialog cannot be avoided.
+
+If you download icons instead, save them in `output/icons_selected/` and keep the file names. Those logins can be marked as done for you. Rebuild the page, then reload it in the browser. This takes a moment and contacts no site:
 
 ```bash
 python3 op_icons.py page
