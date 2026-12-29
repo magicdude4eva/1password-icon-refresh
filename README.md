@@ -61,7 +61,7 @@ python3 op_icons.py page
 | Result | Meaning |
 |---|---|
 | Good | 128 px or more |
-| Please check | 64 to 127 px, a recognised app's logo, taken from a parent domain, after a redirect, or hard to see in dark or light mode |
+| Please check | 64 to 127 px, a recognised app's logo, taken from another saved address or a parent domain, after a redirect, or hard to see in dark or light mode |
 | Low resolution | Under 64 px |
 | No icon | None found. The page says why. |
 
@@ -74,7 +74,8 @@ This rates the size, not whether it is the right logo.
 3. **Web root:** if nothing of 128 px or more turned up, about 20 other common names, such as `/manifest.json`, `/logo.svg`, `/logo192.png` and `/android-chrome-512x512.png`.
 4. **Parent domain:** for public sites with nothing usable, `example.com` for `login.example.com`.
 
-5. **App logo:** for local devices and apps still without an icon of 128 px or more, the logo of the app they appear to be. See below.
+5. **Other saved addresses:** if a login has more than one website and the main one gives nothing of 128 px or more, the others are searched too. The main site wins unless another has a larger icon. Shared sign-in services, such as Okta, are skipped because they show their own logo.
+6. **App logo:** for local devices and apps still without an icon of 128 px or more, the logo of the app they appear to be. See below.
 
 Every file must be a real, roughly square image that is not one flat colour. Many apps answer every address with their web page, so "200 OK" proves nothing. SVGs are converted to PNG, and larger icons are reduced to 256 px.
 
@@ -93,10 +94,10 @@ It is a guess, so the page says what it was based on. If the device has a usable
 ## Privacy
 
 - `op item list` can include user names. Only the ID, title, vault name and site address are saved. The rest is dropped in memory, and passwords are never requested.
-- Of the address, only the scheme, host and port are kept. For private addresses a short folder is kept too, unless it looks like an ID.
+- Of each address, only the scheme, host and port are kept. For private addresses a short folder is kept too, unless it looks like an ID.
 - Sites are contacted directly and see your IP address. The review page loads nothing from the internet.
 - One outside source is used, for local logins only: GitHub, which hosts Dashboard Icons. The list of app names is downloaded and compared on your computer, then only the matching logos are fetched. GitHub sees your IP address and those app names, not your addresses or login titles. `--no-app-logos` avoids it.
-- A public site cannot send the tool to a private address. The check runs before each request, so it does not stop DNS rebinding.
+- A public site cannot send the tool to a private address. Each name is looked up once per run, so the address that was checked is the one that is used.
 - `logins.json` and `output/` show where you have accounts. Only your user can read them, and Git ignores them. Delete them when you are done. This includes your saved icons:
 
   ```bash
@@ -105,6 +106,8 @@ It is a guess, so the page says what it was based on. If the device has a usable
 
 ## Limits
 
+- A search of about 300 logins takes two to three minutes. Names are looked up at five per second at most, because Pi-hole by default blocks a computer that sends more than 1000 queries a minute.
+- If many addresses cannot be looked up, the search stops and keeps the previous results.
 - The CLI does not say which icon 1Password shows now, so every login is listed.
 - Sites that block scripts may give a small icon or none.
 

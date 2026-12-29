@@ -1,11 +1,17 @@
 """Run with: python3 -m unittest -v   (uses a local test server, no internet)"""
+import argparse
+import contextlib
 import http.server
 import io
 import json
+import socket
 import tempfile
 import threading
+import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from unittest import mock
 
 from PIL import Image
 
@@ -143,7 +149,93 @@ class AppLogos(unittest.TestCase):
         self.assertEqual(clues, [("page title", "Brother X1")])
 
 
+class NameLookups(unittest.TestCase):
+    def test_each_name_once_and_paced(self):
+        asked = []
+
+        def lookup(host, *a):
+            asked.append(host)
+            if host == "missing":
+                raise socket.gaierror(-2, "unknown")
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("192.0.2.1", 0))]
+        names = o.Names(lookup, per_second=20)
+        start = time.monotonic()
+        with ThreadPoolExecutor(8) as pool:
+            answers = list(pool.map(lambda i: names(f"h{i % 4}", 443), range(40)))
+        self.assertEqual(sorted(asked), ["h0", "h1", "h2", "h3"])
+        self.assertGreaterEqual(time.monotonic() - start, 0.14)
+        self.assertEqual(answers[0][0][4], ("192.0.2.1", 443))
+        for _ in range(2):
+            with self.assertRaises(socket.gaierror):
+                names("missing", 80)
+        self.assertEqual(asked.count("missing"), 1)
+
+    def test_dns_outage_keeps_previous_results(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            (d / "logins.json").write_text(json.dumps(
+                [{"id": str(i), "title": "", "vault": "", "site": f"https://s{i}.invalid"} for i in range(20)]))
+            args = argparse.Namespace(logins=d / "logins.json", out=d / "out", workers=4, no_app_logos=True,
+                                      selected=None)
+            with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(SystemExit), \
+                    mock.patch.object(o, "find_site", return_value=([], "address could not be looked up (DNS)")):
+                o.cmd_find(args)
+            self.assertFalse((d / "out").exists())
+
+
+class OtherAddresses(unittest.TestCase):
+    def test_export_puts_main_site_first(self):
+        urls = [{"href": "https://b.com/x"}, {"href": "https://a.com", "primary": True}, {"href": "https://b.com/y"}]
+        row = o.reduce_items([{"id": "1", "urls": urls}])[0]
+        self.assertEqual((row["site"], row["other_sites"]), ("https://a.com", ["https://b.com"]))
+
+    def test_best_site(self):
+        results = {s: ([{"size": n}] if n else [], "") for s, n in
+                   {"good": 128, "small": 32, "small2": 32, "big": 512, "none": 0}.items()}
+
+        def best(site, *others):
+            return o.best_site(results, {"site": site, "other_sites": others})
+        self.assertEqual(best("good", "big"), "good")
+        self.assertEqual(best("small", "none", "big"), "big")
+        self.assertEqual(best("small", "small2"), "small")
+        self.assertEqual(best("none", "none"), "none")
+        self.assertIsNone(best(None))
+
+    def test_sign_in_services_are_ignored(self):
+        login = {"other_sites": ["https://acme.b2clogin.com", "https://auth0.com", "https://notokta.com"]}
+        self.assertEqual(o.alternatives(login), ["https://notokta.com"])
+
+    def test_whole_run(self):
+        main, main_url = serve({"/": b"<html>", "/favicon.ico": png(16)})
+        other, other_url = serve({"/": b"<html>", "/logo192.png": png(192)})
+        for server in (main, other):
+            self.addCleanup(server.server_close)
+            self.addCleanup(server.shutdown)
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            (d / "logins.json").write_text(json.dumps([
+                {"id": "1", "title": "Two", "vault": "V", "site": main_url, "other_sites": [other_url]},
+                {"id": "2", "title": "One", "vault": "V", "site": main_url}]))
+            args = argparse.Namespace(logins=d / "logins.json", out=d / "out", workers=2, no_app_logos=True,
+                                      selected=None)
+            with contextlib.redirect_stdout(io.StringIO()):
+                o.cmd_find(args)
+            two, one = json.loads((d / "out/icons.json").read_text())
+            self.assertEqual((two["icon_site"], two["quality"], two["icons"][0]["size"]), (other_url, "check", 192))
+            self.assertIn("another saved address", two["note"])
+            self.assertEqual((one["icon_site"], one["quality"]), (main_url, "poor"))
+            self.assertIn(two["icons"][0]["file"].split("/")[1], (d / "out/review.html").read_text())
+
+
 class Downloaded(unittest.TestCase):
+    def test_saved_icon_counts_for_main_and_other_site(self):
+        rows = [{"id": "1", "site": "https://a.com", "icon_site": "https://b.com"}]
+        for name in ("a.com.png", "b.com.png"):
+            with tempfile.TemporaryDirectory() as d:
+                (Path(d) / name).touch()
+                o.mark_downloaded(rows, Path(d))
+            self.assertTrue(rows[0]["done"])
+
     def test_saved_icons_mark_logins(self):
         sites = {"plain": "https://a.com", "second": "https://b.com", "copy": "https://c.com",
                  "http": "http://192.168.1.2:81/admin", "twin1": "https://d.com", "twin2": "https://d.com",
@@ -168,7 +260,7 @@ class Privacy(unittest.TestCase):
         item = {"id": "1", "title": "T", "vault": {"id": "v", "name": "V"}, "additional_information": "SECRET",
                 "urls": [{"href": "https://SECRET:SECRET@example.com/reset/SECRET?t=SECRET", "primary": True}]}
         self.assertEqual(o.reduce_items([item]),
-                         [{"id": "1", "title": "T", "vault": "V", "site": "https://example.com"}])
+                         [{"id": "1", "title": "T", "vault": "V", "site": "https://example.com", "other_sites": []}])
 
     def test_local_app_folder_is_kept_but_not_ids(self):
         def site(url):

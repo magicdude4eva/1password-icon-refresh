@@ -34,12 +34,12 @@ done=load(KEY);undone=load(KEY+'-off');
 const isDone=l=>done.has(l.id)||(l.done&&!undone.has(l.id));
 const label={good:'Good',check:'Please check',poor:'Low resolution',none:'No icon'};
 const el=(t,p={},...c)=>{const e=Object.assign(document.createElement(t),p);e.append(...c);return e};
-const none={quality:'none',note:'no website saved in this login',icons:[],data:[]};
+const none={icons:[],data:[]};
 function row(l){
-  const s=sites[l.site]||none,host=l.site?l.site.split('://')[1]:'';let pick=0;
+  const s=sites[l.icon_site]||none,host=l.site?l.site.split('://')[1]:'';let pick=0;
   const info=el('div',{className:'d'}),dl=el('a',{className:'btn',textContent:'Download'}),icons=el('div',{className:'icons'});
   const show=()=>{const i=s.icons[pick];
-    info.textContent=[label[s.quality],i&&(i.size==='vector'?'vector':i.size+' px')+', '+i.found_as,s.note,l.downloaded&&'downloaded'].filter(Boolean).join(' · ');
+    info.textContent=[label[l.quality],i&&(i.size==='vector'?'vector':i.size+' px')+', '+i.found_as,l.note,l.downloaded&&'downloaded'].filter(Boolean).join(' · ');
     if(i){dl.href='data:image/png;base64,'+s.data[pick];dl.download=i.file.split('/').pop()}
     [...icons.children].forEach((b,n)=>b.setAttribute('aria-pressed',n===pick))};
   s.data.forEach((d,n)=>{const b=el('button',{title:s.icons[n].source,onclick(){pick=n;show()}},el('img',{src:'data:image/png;base64,'+d,alt:'Icon option '+(n+1),loading:'lazy'}));icons.append(b)});
@@ -53,7 +53,7 @@ function row(l){
   r.append(icons,el('div',{},el('div',{className:'t',textContent:l.title||'(no title)'}),el('div',{className:'d',textContent:[host,l.vault].filter(Boolean).join(' · ')}),info),act);
   show();return r}
 function draw(){const q=$('q').value.toLowerCase(),f=$('f').value;
-  const v=logins.filter(l=>(!q||(l.title+' '+(l.site||'')).toLowerCase().includes(q))&&(!f||(sites[l.site]||none).quality===f)&&!($('h').checked&&isDone(l)));
+  const v=logins.filter(l=>(!q||(l.title+' '+(l.site||'')).toLowerCase().includes(q))&&(!f||l.quality===f)&&!($('h').checked&&isDone(l)));
   $('list').replaceChildren(...v.map(row));$('n').textContent=`${v.length} shown, ${logins.filter(isDone).length} of ${logins.length} done`}
 logins.sort((a,b)=>a.title.localeCompare(b.title));$('q').oninput=$('f').onchange=$('h').onchange=draw;draw();
 </script></body></html>

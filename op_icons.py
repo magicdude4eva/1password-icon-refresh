@@ -9,8 +9,8 @@
 Each site is contacted directly. Only local logins without a good icon use an outside source:
 the logo of the recognised app, from the Dashboard Icons collection on GitHub.
 """
-import argparse, base64, concurrent.futures as cf, hashlib, io, ipaddress, json, os
-import re, socket, ssl, subprocess, sys, tempfile, time, urllib.error, urllib.parse, urllib.request
+import argparse, base64, collections, concurrent.futures as cf, hashlib, io, ipaddress, json, os
+import re, socket, ssl, subprocess, sys, tempfile, threading, time, urllib.error, urllib.parse, urllib.request
 import warnings, zlib
 from html.parser import HTMLParser
 from pathlib import Path
@@ -30,6 +30,12 @@ WEB_ROOT = ("favicon.svg", "icon.svg", "logo.svg", "android-chrome-512x512.png",
 warnings.simplefilter("error", Image.DecompressionBombWarning)
 FORMATS = ("PNG", "ICO", "JPEG", "WEBP", "GIF", "BMP")
 LOGOS = "https://raw.githubusercontent.com/homarr-labs/dashboard-icons/main/"
+# Sign-in services used by many companies: they show their own logo, not the company's.
+SIGN_IN = ("ciamlogin.com", "b2clogin.com", "microsoftonline.com", "auth0.com", "okta.com", "onelogin.com",
+           "amazoncognito.com")
+# Login pages, not folders of an app.
+PAGES = {"login", "signin", "sign-in", "register", "signup", "sign-up", "auth", "account", "accounts", "user",
+         "users", "en", "de"}
 # Names in that collection that are also everyday words, so a match would mean nothing.
 GENERIC = {"git", "router", "printer", "dashboard", "box", "music", "video", "files", "settings", "nginx",
            "apache", "server", "home", "web", "login", "admin", "status", "cloud", "local"}
@@ -47,6 +53,41 @@ def private_write(path, data):
     with os.fdopen(fd, "wb") as f:
         f.write(data if isinstance(data, bytes) else data.encode())
     os.replace(tmp, path)
+
+
+# ---------- name lookups ----------
+class Names:
+    """Look up each host name once per run, and not too fast.
+
+    Pi-hole blocks a computer that sends more than 1000 queries a minute, and one lookup is at least two (IPv4
+    and IPv6). Using one answer throughout also means a site cannot pass the private address check with one
+    address and then be contacted at another.
+    """
+    def __init__(self, lookup=socket.getaddrinfo, per_second=5):
+        self.lookup, self.gap = lookup, 1 / per_second
+        self.lock, self.answers, self.next = threading.Lock(), {}, 0.0
+
+    def __call__(self, host, port, family=0, type=0, proto=0, flags=0):
+        with self.lock:
+            answer = self.answers.get(host)
+            if mine := answer is None:
+                answer = self.answers[host] = cf.Future()
+                wait = 0.0
+                if not re.fullmatch(r"[\d.]+|.*:.*", str(host)):         # addresses need no query
+                    now = time.monotonic()
+                    self.next = max(self.next, now) + self.gap
+                    wait = self.next - self.gap - now
+        if mine:
+            time.sleep(wait)
+            try:
+                answer.set_result(self.lookup(host, None, 0, socket.SOCK_STREAM))
+            except Exception as e:
+                answer.set_exception(e)
+        return [(f, t, p, name, (addr[0], port or 0, *addr[2:])) for f, t, p, name, addr in answer.result()
+                if family in (0, f)]
+
+
+socket.getaddrinfo = Names()
 
 
 # ---------- export ----------
@@ -78,20 +119,28 @@ def app_path(url):
     """Folder of a local app, such as /admin. Dropped if any part could be an ID or token."""
     path = urllib.parse.urlsplit(url if "://" in url else "https://" + url).path
     parts = [p for p in path.split("/") if p]
+    if len(parts) == 1 and parts[0].lower() in PAGES:
+        return ""
     ok = len(parts) <= 3 and all(re.fullmatch(r"[A-Za-z][A-Za-z_.-]{0,19}", p) for p in parts)
     return "/" + "/".join(parts) if parts and ok else ""
 
 
 def reduce_items(items):
+    """Keep ID, title, vault and sites only. The main site comes first, the rest go to other_sites."""
+    urls = {it["id"]: [(u["href"], o) for u in sorted(it.get("urls") or [], key=lambda u: not u.get("primary"))
+                       if (o := origin(u.get("href")))] for it in items}
+    # Only addresses with a usable folder need a DNS lookup, to see whether they are local.
+    hosts = {urllib.parse.urlsplit(o).hostname for us in urls.values() for href, o in us if app_path(href.strip())}
+    with cf.ThreadPoolExecutor(16) as pool:
+        private = dict(zip(hosts, pool.map(is_private, hosts)))
     out = []
     for it in items:
-        urls = sorted(it.get("urls") or [], key=lambda u: not u.get("primary"))
-        href, site = next(((u["href"].strip(), o) for u in urls if (o := origin(u.get("href")))), ("", None))
-        path = app_path(href) if site else ""
-        if path and is_private(urllib.parse.urlsplit(site).hostname):
-            site += path                       # several local apps often share one host
+        # several local apps often share one host, so their folder is kept
+        sites = [o + (app_path(href.strip()) if private.get(urllib.parse.urlsplit(o).hostname) else "")
+                 for href, o in urls[it["id"]]]
+        sites = list(dict.fromkeys(sites)) or [None]
         out.append({"id": it["id"], "title": it.get("title", ""),
-                    "vault": (it.get("vault") or {}).get("name", ""), "site": site})
+                    "vault": (it.get("vault") or {}).get("name", ""), "site": sites[0], "other_sites": sites[1:]})
     return out
 
 
@@ -149,7 +198,7 @@ class Site:
     def __init__(self, base):
         self.base, self.refused = base, None
         self.clues = []                        # (where, text) that may name the app
-        self.private = is_private(urllib.parse.urlsplit(base).hostname)
+        self.private = is_private(urllib.parse.urlsplit(base).hostname)    # may wait its turn
         self.deadline = time.monotonic() + SITE_BUDGET
         ctx = ssl.create_default_context()
         if self.private:                       # self-signed certificates are normal at home
@@ -321,6 +370,8 @@ def load(site, url):
 
 
 def explain(e):
+    if isinstance(getattr(e, "reason", e), socket.gaierror):
+        return "address could not be looked up (DNS)"
     if isinstance(e, urllib.error.HTTPError):
         return f"site answered HTTP {e.code}"
     e = getattr(e, "reason", e)
@@ -363,7 +414,7 @@ def search(base, clues=None):
     if clues is not None:
         site.clues = clues
     if site.private is None:
-        return [], "address does not exist (DNS)"
+        return [], "address could not be looked up (DNS)"
     tries = [base]
     if base.startswith("http://") and not site.private:
         tries.insert(0, "https" + base[4:])
@@ -500,24 +551,25 @@ def mark_downloaded(rows, folder):
     for f in folder.glob("*.png") if folder.is_dir() else ():
         stem = re.sub(r" ?\(\d+\)$", "", f.stem)              # the browser's "name (1).png"
         saved |= {stem, re.sub(r"_\d$", "", stem)}            # second or third choice: "name_2.png"
-    logins = {}
-    for row in rows:
-        logins[row["site"]] = logins.get(row["site"], 0) + 1
-    for row in rows:
-        row["downloaded"] = bool(row["site"]) and file_stem(row["site"]) in saved
-        row["done"] = row["downloaded"] and logins[row["site"]] == 1
+    stems = [{file_stem(s) for s in (row["site"], row.get("icon_site")) if s} for row in rows]
+    users = collections.Counter(stem for group in stems for stem in group)
+    for row, group in zip(rows, stems):
+        row["downloaded"] = bool(group & saved)
+        row["done"] = row["downloaded"] and all(users[stem] == 1 for stem in group & saved)
 
 
 def write_page(out, rows, folder):
     mark_downloaded(rows, folder)
     private_write(out / "icons.json", json.dumps(rows, indent=1, ensure_ascii=False))
-    sites = {}
+    sites, logins = {}, []
     for row in rows:
-        if row["site"] and row["site"] not in sites:
+        key = row.get("icon_site") or row["site"]
+        if key and key not in sites:
             icons = [i for i in row["icons"] if (out / i["file"]).is_file()]
-            sites[row["site"]] = {"quality": row["quality"], "note": row["note"], "icons": icons, "data": [
+            sites[key] = {"icons": icons, "data": [
                 base64.b64encode((out / i["file"]).read_bytes()).decode() for i in icons]}
-    logins = [{k: row[k] for k in ("id", "title", "vault", "site", "downloaded", "done")} for row in rows]
+        logins.append({k: row[k] for k in ("id", "title", "vault", "site", "quality", "note", "downloaded", "done")}
+                      | {"icon_site": key})
     data = json.dumps({"folder": str(out.resolve()), "logins": logins, "sites": sites}, ensure_ascii=False)
     page = (HERE / "review_template.html").read_text().replace("__DATA__", data.replace("<", "\\u003c"))
     private_write(out / "review.html", page)
@@ -534,6 +586,40 @@ def cmd_page(a):
     write_page(a.out, rows, a.selected or a.out / "icons_selected")
 
 
+def search_all(sites, clues, workers):
+    results = {}
+    clues.update({s: [] for s in sites})
+    with cf.ThreadPoolExecutor(workers) as pool:
+        jobs = {pool.submit(find_site, s, clues[s]): s for s in sites}
+        for n, job in enumerate(cf.as_completed(jobs), 1):
+            results[jobs[job]] = job.result()
+            print(f"\r{n}/{len(sites)}", end="", flush=True)
+    print()
+    return results
+
+
+def weak(results, site):
+    icons = results[site][0] if site else []
+    return not icons or icons[0]["size"] < 128
+
+
+def alternatives(login):
+    return [s for s in login.get("other_sites", [])
+            if not f".{urllib.parse.urlsplit(s).hostname}".endswith(tuple(f".{d}" for d in SIGN_IN))]
+
+
+def best_site(results, login):
+    """The main site, unless its icon is weak and another saved address has a larger one."""
+    main = login["site"]
+    if not weak(results, main):
+        return main
+
+    def size(site):
+        icons = results.get(site, ([], ""))[0]
+        return min(icons[0]["size"], SIZE) if icons else 0
+    return max([main, *alternatives(login)], key=size)     # the first one wins a tie
+
+
 def cmd_find(a):
     try:
         logins = json.loads(a.logins.read_text())
@@ -541,15 +627,22 @@ def cmd_find(a):
         sys.exit(f"{a.logins} not found. Run 'op_icons.py export' first.")
     sites = sorted({l["site"] for l in logins if l["site"]})
     print(f"{len(logins)} logins, {len(sites)} different sites")
-    results, clues, start = {}, {s: [] for s in sites}, time.monotonic()
-    with cf.ThreadPoolExecutor(a.workers) as pool:
-        jobs = {pool.submit(find_site, s, clues[s]): s for s in sites}
-        for n, job in enumerate(cf.as_completed(jobs), 1):
-            results[jobs[job]] = job.result()
-            print(f"\r{n}/{len(sites)}", end="", flush=True)
-    print()
+    clues, start = {}, time.monotonic()
+    results = search_all(sites, clues, a.workers)
+    others = sorted({o for l in logins if weak(results, l["site"]) for o in alternatives(l)} - set(results))
+    if others:
+        print(f"{len(others)} other saved addresses, for logins without a good icon")
+        results |= search_all(others, clues, a.workers)
+    for l in logins:
+        l["icon_site"] = best_site(results, l)
+    failed = sum(note.startswith("address could not") for _, note in results.values())
+    if failed > 10 and failed > len(results) / 5:
+        sys.exit(f"{failed} of {len(results)} addresses could not be looked up, so something is wrong with DNS. "
+                 "The previous results were kept. Try again in a few minutes.")
+    used = {l["icon_site"] for l in logins if l["icon_site"]}
+    results = {s: results[s] for s in results if s in used}
     if not a.no_app_logos:
-        titles = {s: [l["title"] for l in logins if l["site"] == s] for s in sites}
+        titles = {s: [l["title"] for l in logins if l["icon_site"] == s] for s in used}
         print(f"{add_logos(results, clues, titles)} app logos added for local logins")
     icon_dir = a.out / "icons"
     icon_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -563,9 +656,14 @@ def cmd_find(a):
             entries.append({"file": f"icons/{f}", "source": ic["source"], "found_as": ic["kind"],
                             "size": "vector" if ic["vector"] else ic["size"]})
         meta[s] = {"quality": quality(icons, note), "note": note, "icons": entries}
-    rows = [{**l, **(meta.get(l["site"]) or
+    rows = [{**l, **(meta.get(l["icon_site"]) or
                      {"quality": "none", "note": "no website saved in this login", "icons": []})}
             for l in logins]
+    for row in rows:
+        if row["icon_site"] != row["site"]:
+            row["note"] = "; ".join(filter(None, (
+                f"icon from another saved address, {row['icon_site'].split('://')[1]}", row["note"])))
+            row["quality"] = "check" if row["quality"] == "good" else row["quality"]
     count = {q: sum(r["quality"] == q for r in rows) for q in ("good", "check", "poor", "none")}
     print(", ".join(f"{v} {k}" for k, v in count.items()), f"({time.monotonic() - start:.0f}s)")
     write_page(a.out, rows, a.selected or a.out / "icons_selected")
