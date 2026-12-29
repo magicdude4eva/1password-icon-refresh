@@ -91,6 +91,18 @@ Every file must be a real, roughly square image that is not one flat colour. Man
 
 It is a guess, so the page says what it was based on. If the device has a usable icon of its own (64 px or more), that stays first. Turn this off with `find --no-app-logos`.
 
+## Turn off rich icons
+
+1Password calls its automatic icons "rich icons". Once you have set your own, consider turning them off. According to 1Password's article [About rich icons and your privacy](https://support.1password.com/rich-icons-privacy/?linux):
+
+- **Requests show which sites you use.** The icon server receives your IP address, the domain of the login and the user agent. 1Password says it cannot control what the server's provider does with this data.
+- **Downloaded icons are not encrypted.** Someone who watches your internet traffic, or has access to your device or its backup, may be able to tell from the file names which websites you have saved.
+- **Icons you add yourself are encrypted** together with their item.
+
+On Linux, select your account at the top of the 1Password sidebar, then **Settings > Privacy**, and turn off **Show app and website icons**. The browser extension has its own switch under **Settings > Appearance & shortcuts**.
+
+Logins without an icon of your own then get a generic one. This does not make the search itself private: this tool contacts each site once per search, see [Privacy](#privacy).
+
 ## Privacy
 
 - `op item list` can include user names. Only the ID, title, vault name and site address are saved. The rest is dropped in memory, and passwords are never requested.
