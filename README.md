@@ -85,7 +85,7 @@ This rates the size, not whether it is the right logo.
 
 1. **Named by the page:** icon links, Apple touch icons and the web app manifest.
 2. **Standard locations:** `/apple-touch-icon.png`, `/favicon.svg` and `/favicon.ico`.
-3. **Web root:** if nothing of 128 px or more turned up, about 20 other common names, such as `/manifest.json`, `/logo.svg`, `/logo192.png` and `/android-chrome-512x512.png`.
+3. **Web root:** if nothing of 128 px or more turned up, other common names (about 20 for local devices; 6 for public sites, and only if the page names no icon), such as `/manifest.json`, `/logo.svg`, `/logo192.png` and `/android-chrome-512x512.png`.
 4. **Parent domain:** for public sites with nothing usable, `example.com` for `login.example.com`.
 
 5. **Other saved addresses:** if a login has more than one website and the main one gives nothing of 128 px or more, the others are searched too. The main site wins unless another has a larger icon. Shared sign-in services, such as Okta, are skipped because they show their own logo.
@@ -121,6 +121,7 @@ It is a guess, so the page says what it was based on. If the device has a usable
 ## Limits
 
 - A search of about 300 logins takes two to three minutes. Names are looked up at five per second at most, because Pi-hole by default blocks a computer that sends more than 1000 queries a minute.
+- Sites on the same network are searched one after another, with pauses. Shopify, for example, limits requests to all its shops together, then answers "too many requests" (429) for several minutes. If that happens, wait ten minutes and run `find --missing`.
 - If many addresses cannot be looked up, the search stops and keeps the previous results.
 - The CLI does not say which icon 1Password shows now, so every login is listed.
 - Sites that block scripts may give a small icon or none.

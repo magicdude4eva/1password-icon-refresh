@@ -201,12 +201,64 @@ class Busy(unittest.TestCase):
         self.assertEqual(o.better(new, old), new)
         self.assertEqual(o.better(none, old), old)
 
-    def test_standard_files_are_still_read(self):
-        server, base = serve({"/": (429, b"<html>"), "/favicon.ico": png(48)})
+    def test_refused_network_is_left_alone(self):
+        asked = []
+
+        def refuse(base, clues):
+            asked.append(base)
+            return [], o.BUSY
+        with mock.patch.object(o, "search_now", refuse), mock.patch.object(o, "is_private", return_value=False):
+            results = [o.search(f"https://203.0.113.{i}") for i in range(3)]
+        self.assertEqual((len(asked), results), (1, [([], o.BUSY)] * 3))
+
+
+class Politeness(unittest.TestCase):
+    def test_one_site_at_a_time_per_network(self):
+        running, most = [], []
+
+        def slow(base, clues):
+            running.append(base)
+            most.append(len(running))
+            time.sleep(0.05)
+            running.remove(base)
+            return [], ""
+        with mock.patch.object(o, "search_now", slow), mock.patch.object(o, "is_private", return_value=False), \
+                ThreadPoolExecutor(4) as pool:
+            list(pool.map(o.search, [f"https://198.51.100.{i}" for i in range(4)]))
+            self.assertEqual(max(most), 1)
+            most.clear()
+            list(pool.map(o.search, [f"https://198.51.{i}.1" for i in range(4)]))
+            self.assertGreater(max(most), 1)
+
+    def test_public_site_is_asked_only_for_what_helps(self):
+        def asked(page, private=False):
+            paths = []
+            site = o.Site("http://127.0.0.1")
+            site.private = private
+
+            def get(url, *a, **k):
+                paths.append(o.urllib.parse.urlsplit(url).path)
+                if len(paths) == 1:
+                    return page, "https://shop.test/", mock.Mock(get_content_charset=lambda: "utf-8")
+                return png(180), url, None
+            with mock.patch.object(site, "get", get), mock.patch.object(o, "Site", return_value=site):
+                o.search_now("https://shop.test", None)
+            return paths
+        self.assertEqual(asked(b'<link rel="apple-touch-icon" href="/a.png">'), ["/", "/a.png"])
+        self.assertEqual(asked(b'<link rel="icon" href="/a.png">'), ["/", "/apple-touch-icon.png", "/a.png"])
+        self.assertIn("/favicon.ico", asked(b'<link rel="icon" href="/a.png">', private=True))
+
+    def test_gap_between_requests_to_public_sites(self):
+        server, base = serve({"/": b"<html>"})
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
-        icons, note = o.find_site(base)
-        self.assertEqual((icons[0]["size"], note), (48, o.BUSY))
+        site = o.Site(base)
+        with mock.patch.object(o, "guard"), mock.patch.object(o, "REQUEST_GAP", 0.1):
+            for private, low, high in ((True, 0, 0.1), (False, 0.2, 1)):
+                site.private, start = private, time.monotonic()
+                for _ in range(3):
+                    site.get(base + "/", 100, "*/*")
+                self.assertTrue(low <= time.monotonic() - start < high)
 
 
 class OtherAddresses(unittest.TestCase):

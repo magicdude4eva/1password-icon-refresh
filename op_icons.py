@@ -27,6 +27,9 @@ WEB_ROOT = ("favicon.svg", "icon.svg", "logo.svg", "android-chrome-512x512.png",
             "icons/icon-512x512.png", "logo512.png", "android-chrome-192x192.png", "icons/icon-192x192.png",
             "logo192.png", "mstile-150x150.png", "apple-touch-icon.png", "apple-touch-icon-precomposed.png",
             "icon.png", "logo.png", "favicon.png", "favicon-32x32.png", "favicon.ico")
+WEB_ROOT_PUBLIC = ("android-chrome-512x512.png", "android-chrome-192x192.png", "logo192.png",
+                   "apple-touch-icon-precomposed.png")
+REQUEST_GAP = 1                        # seconds between requests to a public site
 warnings.simplefilter("error", Image.DecompressionBombWarning)
 FORMATS = ("PNG", "ICO", "JPEG", "WEBP", "GIF", "BMP")
 LOGOS = "https://raw.githubusercontent.com/homarr-labs/dashboard-icons/main/"
@@ -200,6 +203,8 @@ def guard(url, allow_private):
 class Site:
     def __init__(self, base):
         self.base, self.refused = base, None
+        self.next = 0.0                        # earliest time for the next request
+        self.named = False                     # the page named at least one icon
         self.busy = False                      # the site asked for fewer requests (HTTP 429)
         self.clues = []                        # (where, text) that may name the app
         self.private = is_private(urllib.parse.urlsplit(base).hostname)    # may wait its turn
@@ -209,7 +214,6 @@ class Site:
             ctx = ssl.create_default_context()
             ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE
             handlers.append(urllib.request.HTTPSHandler(context=ctx))
-        # Public sites get Python's standard TLS setup, which also announces HTTP/1.1 (ALPN).
         self.opener = urllib.request.build_opener(*handlers)
 
     def get(self, url, limit, accept, errors_too=False):
@@ -217,6 +221,9 @@ class Site:
         if left <= 0:
             raise TimeoutError("site took too long")
         guard(url, bool(self.private))
+        if not self.private:
+            time.sleep(max(0, self.next - time.monotonic()))
+            self.next = time.monotonic() + REQUEST_GAP
         req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": accept,
                                                    "Accept-Encoding": "gzip"})
         try:
@@ -315,7 +322,7 @@ def faint(im):
 
 
 def candidates(site, url):
-    """Icons named by the page and its manifest, plus the three standard locations."""
+    """Icons named by the page and its manifest, plus standard locations."""
     page, final, headers = site.get(url, MAX_HTML, "text/html,*/*;q=0.5", errors_too=True)
     p = Links()
     p.feed(page.decode(headers.get_content_charset() or "utf-8", "replace")
@@ -325,7 +332,11 @@ def candidates(site, url):
     found = [(urllib.parse.urljoin(base, h), s, k) for h, s, k in p.icons]
     if p.manifest and not p.manifest.startswith("data:"):
         found += manifest_icons(site, urllib.parse.urljoin(base, p.manifest))
-    for path, s in (("/apple-touch-icon.png", 180), ("/favicon.svg", 150), ("/favicon.ico", 16)):
+    site.named = bool(found)
+    standard = (("/apple-touch-icon.png", 180), ("/favicon.svg", 150), ("/favicon.ico", 16))
+    if site.named and not site.private:        # ask public sites only for what may still help
+        standard = standard[:1] if max(size for _, size, _ in found) < 128 else ()
+    for path, s in standard:
         found.append((urllib.parse.urljoin(final, path), s, "default location"))
     seen, out = set(), []
     for c in sorted(found, key=lambda c: -min(c[1], SIZE)):
@@ -355,9 +366,9 @@ def web_root(site, folders):
     """Second stage: well-known names in the web root (and app folder) that the page did not mention."""
     found = []
     for folder in folders:
-        for m in ("manifest.json", "site.webmanifest", "manifest.webmanifest"):
+        for m in ("manifest.json", "site.webmanifest", "manifest.webmanifest")[:None if site.private else 2]:
             found += manifest_icons(site, folder + m)
-        found += [(folder + n, 0, "web root") for n in WEB_ROOT]
+        found += [(folder + n, 0, "web root") for n in (WEB_ROOT if site.private else WEB_ROOT_PUBLIC)]
     return found
 
 
@@ -392,7 +403,8 @@ def explain(e):
 
 def collect(site, cands, icons, seen, tried, load_with=None):
     for url, _, kind in cands:
-        if url in tried:
+        enough = not site.private and sum(i["size"] >= 128 and not i["faint"] for i in icons) >= KEEP
+        if url in tried or enough or (site.busy and not load_with):
             continue
         tried.add(url)
         try:
@@ -417,7 +429,34 @@ def collect(site, cands, icons, seen, tried, load_with=None):
                       "source": url if not url.startswith("data:") else "embedded in page"})
 
 
+def network(host):
+    """State shared by all public sites on the same network, such as the shops of one platform."""
+    try:
+        address = socket.getaddrinfo(host.strip("[]"), None)[0][4][0]
+    except (OSError, UnicodeError):
+        address = host
+    with NETWORKS_LOCK:
+        return NETWORKS.setdefault(address.rsplit(".", 1)[0], {"lock": threading.Lock(), "busy": False})
+
+
+NETWORKS, NETWORKS_LOCK = {}, threading.Lock()
+
+
 def search(base, clues=None):
+    """One site at a time per public network: platforms limit requests to all their sites together."""
+    host = urllib.parse.urlsplit(base).hostname
+    if is_private(host) is not False:
+        return search_now(base, clues)
+    net = network(host)
+    with net["lock"]:
+        if net["busy"]:                        # asking on would only make the platform refuse longer
+            return [], BUSY
+        icons, note = search_now(base, clues)
+        net["busy"] = note == BUSY
+        return icons, note
+
+
+def search_now(base, clues):
     site = Site(base)
     if clues is not None:
         site.clues = clues
@@ -442,7 +481,7 @@ def search(base, clues=None):
                  (("/apple-touch-icon.png", 180), ("/favicon.svg", 150), ("/favicon.ico", 16))]
     icons, seen, tried = [], set(), set()
     collect(site, cands, icons, seen, tried)
-    if not site.busy and not any(i["size"] >= 128 and not i["faint"] for i in icons):
+    if not site.busy and (site.private or not site.named) and not any(i["size"] >= 128 and not i["faint"] for i in icons):
         here = urllib.parse.urlsplit(final)
         root = f"{here.scheme}://{here.netloc}/"
         folders = [root]
