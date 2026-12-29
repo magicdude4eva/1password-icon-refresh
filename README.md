@@ -70,7 +70,7 @@ In the 1Password app, open the login and select **Edit**, then the arrow on its 
 
 | Way | Good for | How |
 |---|---|---|
-| **Copy path** | Most logins, saves downloading anything | In the file dialog press `Ctrl+L`, paste the path, press `Enter` and open the file. For GTK dialogs and [Luciole](https://github.com/noctalia-dev/luciole), where you can also double-click the path bar. |
+| **Copy path** | Most logins, saves downloading anything | In the file dialog press `Ctrl+L`, then `Ctrl+V`, then `Enter`, and open the file. Works in [Luciole](https://github.com/noctalia-dev/luciole) and should work in GTK dialogs. Without `Ctrl+L` first, Luciole says "Not available while choosing files". |
 | **Download** | Dialogs without a path field | Save the icon in `output/icons_selected/`, keep the file name, and pick it in the file dialog. |
 | **Your own image** | No icon, or only a small or wrong one | Save a logo from the company's website or app, best as a square PNG of 180 px or more, and pick it in the file dialog. |
 
