@@ -27,7 +27,11 @@ main{max-width:1000px;margin:auto;padding:16px 20px}
 <script type="application/json" id="data">__DATA__</script>
 <script>
 const {logins,sites}=JSON.parse(document.getElementById('data').textContent),$=id=>document.getElementById(id);
-const KEY='op-icons-done';let done;try{done=new Set(JSON.parse(localStorage.getItem(KEY)||'[]'))}catch{done=new Set()}
+const KEY='op-icons-done';let done,undone;
+const load=k=>{try{return new Set(JSON.parse(localStorage.getItem(k)||'[]'))}catch{return new Set()}};
+const save=(k,v)=>{try{localStorage.setItem(k,JSON.stringify([...v]))}catch{}};
+done=load(KEY);undone=load(KEY+'-off');
+const isDone=l=>done.has(l.id)||(l.done&&!undone.has(l.id));
 const label={good:'Good',check:'Please check',poor:'Low resolution',none:'No icon'};
 const el=(t,p={},...c)=>{const e=Object.assign(document.createElement(t),p);e.append(...c);return e};
 const none={quality:'none',note:'no website saved in this login',icons:[],data:[]};
@@ -35,20 +39,20 @@ function row(l){
   const s=sites[l.site]||none,host=l.site?l.site.split('://')[1]:'';let pick=0;
   const info=el('div',{className:'d'}),dl=el('a',{className:'btn',textContent:'Download'}),icons=el('div',{className:'icons'});
   const show=()=>{const i=s.icons[pick];
-    info.textContent=[label[s.quality],i&&(i.size==='vector'?'vector':i.size+' px')+', '+i.found_as,s.note].filter(Boolean).join(' · ');
+    info.textContent=[label[s.quality],i&&(i.size==='vector'?'vector':i.size+' px')+', '+i.found_as,s.note,l.downloaded&&'downloaded'].filter(Boolean).join(' · ');
     if(i){dl.href='data:image/png;base64,'+s.data[pick];dl.download=i.file.split('/').pop()}
     [...icons.children].forEach((b,n)=>b.setAttribute('aria-pressed',n===pick))};
   s.data.forEach((d,n)=>{const b=el('button',{title:s.icons[n].source,onclick(){pick=n;show()}},el('img',{src:'data:image/png;base64,'+d,alt:'Icon option '+(n+1),loading:'lazy'}));icons.append(b)});
   const act=el('div',{className:'act'});
   if(s.icons.length)act.append(dl);
   const copy=el('button',{textContent:'Copy title',async onclick(){try{await navigator.clipboard.writeText(l.title);copy.textContent='Copied'}catch{copy.textContent='Copy failed'}setTimeout(()=>copy.textContent='Copy title',1200)}});
-  const r=el('div',{className:'row'+(done.has(l.id)?' done':'')});
-  const box=el('input',{type:'checkbox',checked:done.has(l.id),onchange(){box.checked?done.add(l.id):done.delete(l.id);try{localStorage.setItem(KEY,JSON.stringify([...done]))}catch{}draw()}});
+  const r=el('div',{className:'row'+(isDone(l)?' done':'')});
+  const box=el('input',{type:'checkbox',checked:isDone(l),onchange(){if(box.checked){done.add(l.id);undone.delete(l.id)}else{done.delete(l.id);undone.add(l.id)}save(KEY,done);save(KEY+'-off',undone);draw()}});
   act.append(copy,el('label',{},box,' Done'));
   r.append(icons,el('div',{},el('div',{className:'t',textContent:l.title||'(no title)'}),el('div',{className:'d',textContent:[host,l.vault].filter(Boolean).join(' · ')}),info),act);
   show();return r}
 function draw(){const q=$('q').value.toLowerCase(),f=$('f').value;
-  const v=logins.filter(l=>(!q||(l.title+' '+(l.site||'')).toLowerCase().includes(q))&&(!f||(sites[l.site]||none).quality===f)&&!($('h').checked&&done.has(l.id)));
-  $('list').replaceChildren(...v.map(row));$('n').textContent=`${v.length} shown, ${logins.filter(l=>done.has(l.id)).length} of ${logins.length} done`}
+  const v=logins.filter(l=>(!q||(l.title+' '+(l.site||'')).toLowerCase().includes(q))&&(!f||(sites[l.site]||none).quality===f)&&!($('h').checked&&isDone(l)));
+  $('list').replaceChildren(...v.map(row));$('n').textContent=`${v.length} shown, ${logins.filter(isDone).length} of ${logins.length} done`}
 logins.sort((a,b)=>a.title.localeCompare(b.title));$('q').oninput=$('f').onchange=$('h').onchange=draw;draw();
 </script></body></html>

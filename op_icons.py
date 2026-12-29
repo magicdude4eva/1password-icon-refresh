@@ -3,6 +3,8 @@
 
   op_icons.py export            1Password CLI -> logins.json (id, title, vault, site only)
   op_icons.py find              logins.json   -> output/icons.json, output/icons/, output/review.html
+  op_icons.py page              rebuild review.html, marking logins whose icon you saved in
+                                output/icons_selected/ as done (contacts no site)
 
 Each site is contacted directly. Only local logins without a good icon use an outside source:
 the logo of the recognised app, from the Dashboard Icons collection on GitHub.
@@ -487,6 +489,51 @@ def add_logos(results, clues, titles, fetch=None):
 
 
 # ---------- output ----------
+def file_stem(site):
+    name = re.sub(r"[^A-Za-z0-9.-]", "_", site.split("://")[1])
+    return name + ("_http" if site.startswith("http://") else "")
+
+
+def mark_downloaded(rows, folder):
+    """Set "downloaded" on logins whose icon is in folder, and "done" if no other login shares it."""
+    saved = set()
+    for f in folder.glob("*.png") if folder.is_dir() else ():
+        stem = re.sub(r" ?\(\d+\)$", "", f.stem)              # the browser's "name (1).png"
+        saved |= {stem, re.sub(r"_\d$", "", stem)}            # second or third choice: "name_2.png"
+    logins = {}
+    for row in rows:
+        logins[row["site"]] = logins.get(row["site"], 0) + 1
+    for row in rows:
+        row["downloaded"] = bool(row["site"]) and file_stem(row["site"]) in saved
+        row["done"] = row["downloaded"] and logins[row["site"]] == 1
+
+
+def write_page(out, rows, folder):
+    mark_downloaded(rows, folder)
+    private_write(out / "icons.json", json.dumps(rows, indent=1, ensure_ascii=False))
+    sites = {}
+    for row in rows:
+        if row["site"] and row["site"] not in sites:
+            icons = [i for i in row["icons"] if (out / i["file"]).is_file()]
+            sites[row["site"]] = {"quality": row["quality"], "note": row["note"], "icons": icons, "data": [
+                base64.b64encode((out / i["file"]).read_bytes()).decode() for i in icons]}
+    logins = [{k: row[k] for k in ("id", "title", "vault", "site", "downloaded", "done")} for row in rows]
+    data = json.dumps({"logins": logins, "sites": sites}, ensure_ascii=False)
+    page = (HERE / "review_template.html").read_text().replace("__DATA__", data.replace("<", "\\u003c"))
+    private_write(out / "review.html", page)
+    print(f"{sum(r['downloaded'] for r in rows)} logins with a downloaded icon, "
+          f"{sum(r['done'] for r in rows)} of them marked done")
+    print(f"Open {out / 'review.html'}")
+
+
+def cmd_page(a):
+    try:
+        rows = json.loads((a.out / "icons.json").read_text())
+    except FileNotFoundError:
+        sys.exit(f"{a.out / 'icons.json'} not found. Run 'op_icons.py find' first.")
+    write_page(a.out, rows, a.selected or a.out / "icons_selected")
+
+
 def cmd_find(a):
     try:
         logins = json.loads(a.logins.read_text())
@@ -507,29 +554,21 @@ def cmd_find(a):
     icon_dir = a.out / "icons"
     icon_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     a.out.chmod(0o700)
-    page_sites, meta = {}, {}
+    meta = {}
     for s, (icons, note) in results.items():
-        name = re.sub(r"[^A-Za-z0-9.-]", "_", s.split("://")[1])
-        if s.startswith("http://"):
-            name += "_http"
-        entries = []
+        name, entries = file_stem(s), []
         for i, ic in enumerate(icons):
             f = f"{name}{'' if i == 0 else f'_{i + 1}'}.png"
             private_write(icon_dir / f, ic["png"])
             entries.append({"file": f"icons/{f}", "source": ic["source"], "found_as": ic["kind"],
                             "size": "vector" if ic["vector"] else ic["size"]})
         meta[s] = {"quality": quality(icons, note), "note": note, "icons": entries}
-        page_sites[s] = {**meta[s], "data": [base64.b64encode(i["png"]).decode() for i in icons]}
     rows = [{**l, **(meta.get(l["site"]) or
                      {"quality": "none", "note": "no website saved in this login", "icons": []})}
             for l in logins]
-    private_write(a.out / "icons.json", json.dumps(rows, indent=1, ensure_ascii=False))
-    data = json.dumps({"logins": logins, "sites": page_sites}, ensure_ascii=False)
-    page = (HERE / "review_template.html").read_text().replace("__DATA__", data.replace("<", "\\u003c"))
-    private_write(a.out / "review.html", page)
     count = {q: sum(r["quality"] == q for r in rows) for q in ("good", "check", "poor", "none")}
     print(", ".join(f"{v} {k}" for k, v in count.items()), f"({time.monotonic() - start:.0f}s)")
-    print(f"Open {a.out / 'review.html'}")
+    write_page(a.out, rows, a.selected or a.out / "icons_selected")
 
 
 def main():
@@ -539,10 +578,15 @@ def main():
     e.add_argument("--vault", help="only this vault")
     e.set_defaults(run=cmd_export)
     f = sub.add_parser("find")
-    f.add_argument("--out", type=Path, default=HERE / "output")
     f.add_argument("--workers", type=int, default=12)
     f.add_argument("--no-app-logos", action="store_true", help="contact only the sites themselves")
     f.set_defaults(run=cmd_find)
+    g = sub.add_parser("page")
+    g.set_defaults(run=cmd_page)
+    for s in (f, g):
+        s.add_argument("--out", type=Path, default=HERE / "output")
+        s.add_argument("--selected", type=Path, metavar="FOLDER",
+                       help="where you save downloaded icons (default: icons_selected in the output folder)")
     for s in (e, f):
         s.add_argument("--logins", type=Path, default=HERE / "logins.json")
     a = p.parse_args()

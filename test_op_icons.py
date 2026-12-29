@@ -2,8 +2,10 @@
 import http.server
 import io
 import json
+import tempfile
 import threading
 import unittest
+from pathlib import Path
 
 from PIL import Image
 
@@ -139,6 +141,26 @@ class AppLogos(unittest.TestCase):
         clues = []
         o.find_site(base, clues)
         self.assertEqual(clues, [("page title", "Brother X1")])
+
+
+class Downloaded(unittest.TestCase):
+    def test_saved_icons_mark_logins(self):
+        sites = {"plain": "https://a.com", "second": "https://b.com", "copy": "https://c.com",
+                 "http": "http://192.168.1.2:81/admin", "twin1": "https://d.com", "twin2": "https://d.com",
+                 "not saved": "https://sub.a.com", "no site": None}
+        rows = [{"id": k, "site": v} for k, v in sites.items()]
+        with tempfile.TemporaryDirectory() as d:
+            for name in ("a.com.png", "b.com_2.png", "c.com (1).png", "192.168.1.2_81_admin_http.png", "d.com.png",
+                         "sub.a.com.txt"):
+                (Path(d) / name).touch()
+            o.mark_downloaded(rows, Path(d))
+        self.assertEqual([r["id"] for r in rows if r["done"]], ["plain", "second", "copy", "http"])
+        self.assertEqual([r["id"] for r in rows if r["downloaded"] and not r["done"]], ["twin1", "twin2"])
+
+    def test_missing_folder(self):
+        rows = [{"id": "1", "site": "https://a.com"}]
+        o.mark_downloaded(rows, Path("/does/not/exist"))
+        self.assertFalse(rows[0]["done"])
 
 
 class Privacy(unittest.TestCase):

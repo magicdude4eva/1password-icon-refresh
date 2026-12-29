@@ -39,12 +39,22 @@ python3 op_icons.py find
 
 Then open `output/review.html`. For each login:
 
-1. Pick one of up to three icons and select **Download**.
+1. Pick one of up to three icons, select **Download** and save it in `output/icons_selected/`. Keep the file name.
 2. Select **Copy title** and search for it in 1Password.
 3. Edit the login, select its icon and choose the downloaded file.
 4. Tick **Done**. The ticks are kept in that browser.
 
-`output/icons.json` holds the same list as data: ID, title, vault, site, and the file, source and size of each icon.
+Logins whose icon is in `output/icons_selected/` can also be marked as done for you. Rebuild the page, then reload it in the browser. This takes a moment and contacts no site:
+
+```bash
+python3 op_icons.py page
+```
+
+- If several logins share a site, they show "downloaded" but are not marked as done, because each one has to be set in 1Password.
+- If you untick a login, it stays unticked.
+- To use another folder, add `--selected FOLDER`. `find` checks the folder too.
+
+`output/icons.json` holds the same list as data: ID, title, vault, site, whether it is done, and the file, source and size of each icon.
 
 | Result | Meaning |
 |---|---|
@@ -85,7 +95,7 @@ It is a guess, so the page says what it was based on. If the device has a usable
 - Sites are contacted directly and see your IP address. The review page loads nothing from the internet.
 - One outside source is used, for local logins only: GitHub, which hosts Dashboard Icons. The list of app names is downloaded and compared on your computer, then only the matching logos are fetched. GitHub sees your IP address and those app names, not your addresses or login titles. `--no-app-logos` avoids it.
 - A public site cannot send the tool to a private address. The check runs before each request, so it does not stop DNS rebinding.
-- `logins.json` and `output/` show where you have accounts. Only your user can read them, and Git ignores them. Delete them when you are done:
+- `logins.json` and `output/` show where you have accounts. Only your user can read them, and Git ignores them. Delete them when you are done. This includes your saved icons:
 
   ```bash
   rm -r logins.json output
