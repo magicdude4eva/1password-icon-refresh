@@ -6,6 +6,20 @@ Independent project, not affiliated with or endorsed by 1Password.
 
 > **You set the icons by hand.** The 1Password CLI and SDKs have no way to change an item's icon (checked December 2026, CLI reference and Python SDK 0.5.0). Bulk editing is an [open feature request](https://www.1password.community/1password-at-work-58/feature-request-bulk-edit-of-item-icons-22442).
 
+## A word about privacy and why this tool
+
+1Password can fetch icons for your logins automatically. It calls them "rich icons". They are convenient, but they reveal something about you. According to 1Password's article [About rich icons and your privacy](https://support.1password.com/rich-icons-privacy/?linux):
+
+- **Requests show which sites you use.** The icon server receives your IP address, the domain of the login and the user agent. 1Password says it cannot control what the server's provider does with this data.
+- **Downloaded icons are not encrypted.** Someone who watches your internet traffic, or has access to your device or its backup, may be able to tell from the file names which websites you have saved.
+- **Icons you add yourself are encrypted** together with their item.
+
+So the private choice is to use your own icons and turn rich icons off, but finding hundreds of icons by hand is tedious. This tool does the searching: it runs on your computer and gets the icons straight from the sites you have logins for, which you visit anyway. No icon server sees your list. It also covers local devices and apps, and sites whose rich icon is missing or outdated.
+
+**Turn off rich icons** once you have set your own. On Linux, select your account at the top of the 1Password sidebar, then **Settings > Privacy**, and turn off **Show app and website icons**. The browser extension has its own switch under **Settings > Appearance & shortcuts**. Logins without an icon of your own then get a generic one.
+
+What the tool itself reads, saves and contacts is listed under [Privacy](#privacy).
+
 ## Setup (Linux)
 
 You need Python 3.10 or later with Pillow, `rsvg-convert`, the 1Password desktop app and its CLI.
@@ -90,18 +104,6 @@ Every file must be a real, roughly square image that is not one flat colour. Man
 **Recognising the app:** the tool compares names from the login prompt, page title, address and login title, in that order, with the list of [Dashboard Icons](https://github.com/homarr-labs/dashboard-icons), a collection of logos for self-hosted apps. A page titled "Brother DCP-L3560CDW series" gets the Brother logo, for example. This also works for `.local` devices that are switched off, if their name or login title gives them away.
 
 It is a guess, so the page says what it was based on. If the device has a usable icon of its own (64 px or more), that stays first. Turn this off with `find --no-app-logos`.
-
-## Turn off rich icons
-
-1Password calls its automatic icons "rich icons". Once you have set your own, consider turning them off. According to 1Password's article [About rich icons and your privacy](https://support.1password.com/rich-icons-privacy/?linux):
-
-- **Requests show which sites you use.** The icon server receives your IP address, the domain of the login and the user agent. 1Password says it cannot control what the server's provider does with this data.
-- **Downloaded icons are not encrypted.** Someone who watches your internet traffic, or has access to your device or its backup, may be able to tell from the file names which websites you have saved.
-- **Icons you add yourself are encrypted** together with their item.
-
-On Linux, select your account at the top of the 1Password sidebar, then **Settings > Privacy**, and turn off **Show app and website icons**. The browser extension has its own switch under **Settings > Appearance & shortcuts**.
-
-Logins without an icon of your own then get a generic one.
 
 ## Privacy
 
