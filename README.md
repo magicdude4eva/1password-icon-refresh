@@ -35,7 +35,7 @@ python3 op_icons.py export
 python3 op_icons.py find
 ```
 
-`export` takes `--vault NAME` to limit it to one vault. `find --missing` searches only the sites that have no good icon so far.
+`export` takes `--vault NAME` to limit it to one vault. `find --missing` searches only the sites that have no good icon so far, and never replaces an icon with a smaller one.
 
 Then open `output/review.html`. For each login:
 
@@ -107,7 +107,6 @@ It is a guess, so the page says what it was based on. If the device has a usable
 ## Limits
 
 - A search of about 300 logins takes two to three minutes. Names are looked up at five per second at most, because Pi-hole by default blocks a computer that sends more than 1000 queries a minute.
-- Sites that answer "too many requests" are tried once more at the end, one at a time. Shop platforms such as Shopify count requests to all their shops together.
 - If many addresses cannot be looked up, the search stops and keeps the previous results.
 - The CLI does not say which icon 1Password shows now, so every login is listed.
 - Sites that block scripts may give a small icon or none.

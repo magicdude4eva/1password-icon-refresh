@@ -29,7 +29,6 @@ WEB_ROOT = ("favicon.svg", "icon.svg", "logo.svg", "android-chrome-512x512.png",
             "icon.png", "logo.png", "favicon.png", "favicon-32x32.png", "favicon.ico")
 warnings.simplefilter("error", Image.DecompressionBombWarning)
 FORMATS = ("PNG", "ICO", "JPEG", "WEBP", "GIF", "BMP")
-RETRY_GAP = 3                          # seconds between sites that asked for fewer requests
 LOGOS = "https://raw.githubusercontent.com/homarr-labs/dashboard-icons/main/"
 # Sign-in services used by many companies: they show their own logo, not the company's.
 SIGN_IN = ("ciamlogin.com", "b2clogin.com", "microsoftonline.com", "auth0.com", "okta.com", "onelogin.com",
@@ -205,19 +204,18 @@ class Site:
         self.clues = []                        # (where, text) that may name the app
         self.private = is_private(urllib.parse.urlsplit(base).hostname)    # may wait its turn
         self.deadline = time.monotonic() + SITE_BUDGET
-        ctx = ssl.create_default_context()
+        handlers = [urllib.request.ProxyHandler({}), Redirects(bool(self.private))]
         if self.private:                       # self-signed certificates are normal at home
+            ctx = ssl.create_default_context()
             ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE
-        self.opener = urllib.request.build_opener(
-            urllib.request.ProxyHandler({}), Redirects(bool(self.private)),
-            urllib.request.HTTPSHandler(context=ctx))
+            handlers.append(urllib.request.HTTPSHandler(context=ctx))
+        # Public sites get Python's standard TLS setup, which also announces HTTP/1.1 (ALPN).
+        self.opener = urllib.request.build_opener(*handlers)
 
     def get(self, url, limit, accept, errors_too=False):
         left = self.deadline - time.monotonic()
         if left <= 0:
             raise TimeoutError("site took too long")
-        if self.busy:
-            raise Blocked(BUSY)
         guard(url, bool(self.private))
         req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": accept,
                                                    "Accept-Encoding": "gzip"})
@@ -444,7 +442,7 @@ def search(base, clues=None):
                  (("/apple-touch-icon.png", 180), ("/favicon.svg", 150), ("/favicon.ico", 16))]
     icons, seen, tried = [], set(), set()
     collect(site, cands, icons, seen, tried)
-    if not any(i["size"] >= 128 and not i["faint"] for i in icons):
+    if not site.busy and not any(i["size"] >= 128 and not i["faint"] for i in icons):
         here = urllib.parse.urlsplit(final)
         root = f"{here.scheme}://{here.netloc}/"
         folders = [root]
@@ -607,20 +605,18 @@ def search_all(sites, clues, workers):
             results[jobs[job]] = job.result()
             print(f"\r{n}/{len(sites)}", end="", flush=True)
     print()
-    # Shop platforms count requests to all their shops together, so ask again one at a time.
-    busy = [s for s, (_, note) in results.items() if note == BUSY]
-    if busy:
-        print(f"{len(busy)} sites asked for fewer requests; trying them again slowly")
-    for s in busy:
-        time.sleep(RETRY_GAP)
-        icons, note = find_site(s, clues[s])
-        if icons or not results[s][0]:
-            results[s] = icons, note
     return results
 
 
-def keep_found(out):
-    """Results of the previous search that need no new one: site -> (icons, note)."""
+def better(new, old):
+    """The new result, unless the old one had a larger icon."""
+    def size(result):
+        return min(result[0][0]["size"], SIZE) if result[0] else 0
+    return old if size(old) > size(new) else new
+
+
+def previous(out):
+    """Results of the previous search: site -> (icons, note)."""
     kept = {}
     try:
         rows = json.loads((out / "icons.json").read_text())
@@ -634,9 +630,10 @@ def keep_found(out):
             f = out / i["file"]
             if f.is_file():
                 vector = i["size"] == "vector"
-                icons.append({"png": f.read_bytes(), "size": SIZE if vector else i["size"], "vector": vector,
-                              "kind": i["found_as"], "source": i["source"], "faint": False})
-        if icons and icons[0]["size"] >= 128:
+                png = f.read_bytes()
+                icons.append({"png": png, "size": SIZE if vector else i["size"], "vector": vector,
+                              "kind": i["found_as"], "source": i["source"], "faint": faint(Image.open(io.BytesIO(png)).convert("RGBA"))})
+        if icons:
             kept[site] = icons, row["note"]
     return kept
 
@@ -671,10 +668,12 @@ def cmd_find(a):
     sites = sorted({l["site"] for l in logins if l["site"]})
     print(f"{len(logins)} logins, {len(sites)} different sites")
     clues, start = {}, time.monotonic()
-    kept = {s: r for s, r in keep_found(a.out).items() if s in sites} if a.missing else {}
+    old = {s: r for s, r in previous(a.out).items() if s in sites} if a.missing else {}
+    kept = {s: r for s, r in old.items() if not weak(old, s)}
     if kept:
         print(f"{len(kept)} sites already have a good icon")
     results = kept | search_all([s for s in sites if s not in kept], clues, a.workers)
+    results |= {s: better(results[s], r) for s, r in old.items()}
     others = sorted({o for l in logins if weak(results, l["site"]) for o in alternatives(l)} - set(results))
     if others:
         print(f"{len(others)} other saved addresses, for logins without a good icon")

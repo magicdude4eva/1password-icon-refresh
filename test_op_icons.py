@@ -184,29 +184,29 @@ class NameLookups(unittest.TestCase):
 
 
 class Busy(unittest.TestCase):
-    def test_stops_asking_and_tries_again_later(self):
-        routes = {"/": (429, b"<html>")}
-        server, base = serve(routes)
-        self.addCleanup(server.server_close)
-        self.addCleanup(server.shutdown)
-        self.assertEqual(o.find_site(base), ([], o.BUSY))
-
-        def calm_down(_):
-            routes.update({"/": b"<html>", "/logo192.png": png(192)})
-        with mock.patch.object(o.time, "sleep", calm_down), contextlib.redirect_stdout(io.StringIO()):
-            icons, note = o.search_all([base], {}, 1)[base]
-        self.assertEqual((icons[0]["size"], note), (192, ""))
-
-    def test_missing_keeps_good_icons(self):
+    def test_previous_results(self):
         def row(site, size, **more):
             return {"site": site, "note": "", **more,
                     "icons": [{"file": "a.png", "size": size, "found_as": "x", "source": "y"}]}
         with tempfile.TemporaryDirectory() as d:
             (Path(d) / "a.png").write_bytes(png(8))
             (Path(d) / "icons.json").write_text(json.dumps(
-                [row("big", 128), row("svg", "vector"), row("small", 64), row("main", 512, icon_site="other")]))
-            self.assertEqual(sorted(o.keep_found(Path(d))), ["big", "svg"])
-            self.assertEqual(o.keep_found(Path(d) / "none"), {})
+                [row("svg", "vector"), row("small", 64), row("main", 512, icon_site="other")]))
+            old = o.previous(Path(d))
+            self.assertEqual({s: icons[0]["size"] for s, (icons, _) in old.items()}, {"svg": 256, "small": 64})
+            self.assertEqual(o.previous(Path(d) / "none"), {})
+
+    def test_better(self):
+        old, new, none = ([{"size": 64}], "old"), ([{"size": 64}], "new"), ([], o.BUSY)
+        self.assertEqual(o.better(new, old), new)
+        self.assertEqual(o.better(none, old), old)
+
+    def test_standard_files_are_still_read(self):
+        server, base = serve({"/": (429, b"<html>"), "/favicon.ico": png(48)})
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        icons, note = o.find_site(base)
+        self.assertEqual((icons[0]["size"], note), (48, o.BUSY))
 
 
 class OtherAddresses(unittest.TestCase):
